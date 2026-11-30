@@ -20,6 +20,7 @@ import { HouseholdModule } from './household/household.module';
 import { NotificationModule } from './notifications/notification.module';
 import { SiebelModule } from './siebel/siebel.module';
 import { ResourceCaseModule } from './resource-case/resource-case.module';
+import { AgencyAuthModule } from './agency-auth/agency-auth.module';
 
 @Module({})
 export class AppModule {
@@ -49,6 +50,7 @@ export class AppModule {
         }),
         HttpModule,
         AuthModule,
+        AgencyAuthModule,
         DataRetentionModule,
         ScheduleModule.forRoot(),
         LoggerModule.forRootAsync({
