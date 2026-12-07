@@ -7,13 +7,13 @@ import { v4 as uuidv4 } from 'uuid';
 import { SiebelApiService } from '../siebel/siebel-api.service';
 import { TokenBlacklistService } from '../auth/services/token-blacklist.service';
 import {
-  PortalSessionPayload,
-  PortalUserInfo,
-} from './interfaces/portal-session-payload.interface';
+  CydbSessionPayload,
+  CydbUserInfo,
+} from './interfaces/cydb-session-payload.interface';
 
-export const PORTAL_SESSION_COOKIE = 'portal_session';
-export const PORTAL_ID_TOKEN_COOKIE = 'portal_id_token';
-export const PORTAL_OAUTH_COOKIE = 'portal_pkce';
+export const CYDB_SESSION_COOKIE = 'cydb_session';
+export const CYDB_ID_TOKEN_COOKIE = 'cydb_id_token';
+export const CYDB_OAUTH_COOKIE = 'cydb_pkce';
 const PORTAL_AUDIENCE = 'portal';
 const SESSION_SECONDS = 4 * 60 * 60;
 
@@ -23,14 +23,14 @@ const SESSION_SECONDS = 4 * 60 * 60;
  * emitted, so none of the caregiver login processes run.
  */
 @Injectable()
-export class PortalAuthService {
+export class CydbAuthService {
   constructor(
     private readonly configService: ConfigService,
     private readonly siebelApiService: SiebelApiService,
     private readonly tokenBlacklistService: TokenBlacklistService,
     private readonly logger: PinoLogger,
   ) {
-    this.logger.setContext(PortalAuthService.name);
+    this.logger.setContext(CydbAuthService.name);
   }
 
   /** The portal is off unless PORTAL_FRONTEND_URL is set to a valid http(s) URL */
@@ -56,7 +56,7 @@ export class PortalAuthService {
   }
 
   /** Validates the OIDC claims. Only what the portal needs: no address or birthdate. */
-  parseUserInfo(raw: unknown): PortalUserInfo {
+  parseUserInfo(raw: unknown): CydbUserInfo {
     if (!raw || typeof raw !== 'object') {
       throw new Error('Invalid user info');
     }
@@ -72,7 +72,7 @@ export class PortalAuthService {
     return { sub: info.sub, email: str(info.email), name };
   }
 
-  parseKongUserInfoHeader(req: Request): PortalUserInfo {
+  parseKongUserInfoHeader(req: Request): CydbUserInfo {
     const header = req.headers['x-userinfo'];
     const value = Array.isArray(header) ? header[0] : header;
     if (!value) {
@@ -93,7 +93,7 @@ export class PortalAuthService {
     }
   }
 
-  async createSession(userInfo: PortalUserInfo, res: Response): Promise<void> {
+  async createSession(userInfo: CydbUserInfo, res: Response): Promise<void> {
     const contactId = await this.matchContact(userInfo.sub);
 
     const token = jwt.sign(
@@ -109,7 +109,7 @@ export class PortalAuthService {
     );
 
     res.cookie(
-      PORTAL_SESSION_COOKIE,
+      CYDB_SESSION_COOKIE,
       token,
       this.cookieOptions('strict', SESSION_SECONDS * 1000),
     );
@@ -117,9 +117,9 @@ export class PortalAuthService {
   }
 
   /** Returns the payload for a valid, non-revoked portal session, otherwise null */
-  async verifySession(req: Request): Promise<PortalSessionPayload | null> {
+  async verifySession(req: Request): Promise<CydbSessionPayload | null> {
     const token = (req.cookies as Record<string, string> | undefined)?.[
-      PORTAL_SESSION_COOKIE
+      CYDB_SESSION_COOKIE
     ];
     if (!token) return null;
 
@@ -146,13 +146,13 @@ export class PortalAuthService {
       }
     }
     const options = this.cookieOptions('strict');
-    res.clearCookie(PORTAL_SESSION_COOKIE, options);
-    res.clearCookie(PORTAL_ID_TOKEN_COOKIE, options);
+    res.clearCookie(CYDB_SESSION_COOKIE, options);
+    res.clearCookie(CYDB_ID_TOKEN_COOKIE, options);
   }
 
   setIdTokenCookie(res: Response, idToken: string): void {
     res.cookie(
-      PORTAL_ID_TOKEN_COOKIE,
+      CYDB_ID_TOKEN_COOKIE,
       idToken,
       this.cookieOptions('strict', SESSION_SECONDS * 1000),
     );
@@ -175,7 +175,7 @@ export class PortalAuthService {
     };
   }
 
-  private isPayload(value: unknown): value is PortalSessionPayload {
+  private isPayload(value: unknown): value is CydbSessionPayload {
     if (!value || typeof value !== 'object') return false;
     const v = value as Record<string, unknown>;
     return (

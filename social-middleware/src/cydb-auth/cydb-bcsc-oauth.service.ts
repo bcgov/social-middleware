@@ -4,7 +4,7 @@ import axios from 'axios';
 import * as crypto from 'crypto';
 import { PinoLogger } from 'nestjs-pino';
 
-export interface PortalPkceData {
+export interface CydbPkceData {
   state: string;
   codeVerifier: string;
 }
@@ -20,12 +20,12 @@ interface BcscTokenResponse {
  * portal callback, so it never touches the caregiver BcscOAuthService.
  */
 @Injectable()
-export class PortalBcscOAuthService {
+export class CydbBcscOAuthService {
   constructor(
     private readonly configService: ConfigService,
     private readonly logger: PinoLogger,
   ) {
-    this.logger.setContext(PortalBcscOAuthService.name);
+    this.logger.setContext(CydbBcscOAuthService.name);
   }
 
   private get redirectUri(): string {
@@ -45,7 +45,7 @@ export class PortalBcscOAuthService {
     return this.configService.get<string>('BCSC_AUTHORITY')!;
   }
 
-  buildAuthorization(): { url: string; pkce: PortalPkceData } {
+  buildAuthorization(): { url: string; pkce: CydbPkceData } {
     const codeVerifier = crypto.randomBytes(32).toString('base64url');
     const codeChallenge = crypto
       .createHash('sha256')

@@ -1,11 +1,11 @@
 import { Request, Response } from 'express';
 import * as jwt from 'jsonwebtoken';
-import { PortalAuthService } from './portal-auth.service';
+import { CydbAuthService } from './cydb-auth.service';
 
 const PORTAL_SECRET = 'portal-test-secret';
 const CAREGIVER_SECRET = 'caregiver-test-secret';
 
-describe('PortalAuthService', () => {
+describe('CydbAuthService', () => {
   const env: Record<string, string> = {
     PORTAL_JWT_SECRET: PORTAL_SECRET,
     JWT_SECRET: CAREGIVER_SECRET,
@@ -22,7 +22,7 @@ describe('PortalAuthService', () => {
   };
   const logger = { setContext: jest.fn(), info: jest.fn(), error: jest.fn() };
 
-  let service: PortalAuthService;
+  let service: CydbAuthService;
 
   const res = () =>
     ({ cookie: jest.fn(), clearCookie: jest.fn() }) as unknown as Response & {
@@ -36,7 +36,7 @@ describe('PortalAuthService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     blacklist.isBlacklisted.mockResolvedValue(false);
-    service = new PortalAuthService(
+    service = new CydbAuthService(
       configService as never,
       siebel as never,
       blacklist as never,
@@ -58,7 +58,7 @@ describe('PortalAuthService', () => {
     expect(() => service.parseUserInfo({ email: 'x@y.ca' })).toThrow();
   });
 
-  it('stores the matched ICM contact in a portal_session cookie', async () => {
+  it('stores the matched ICM contact in a cydb_session cookie', async () => {
     siebel.getContactByBcscId.mockResolvedValue({ Id: '1-ABC' });
     const response = res();
 
@@ -69,7 +69,7 @@ describe('PortalAuthService', () => {
       string,
       Record<string, unknown>,
     ];
-    expect(name).toBe('portal_session');
+    expect(name).toBe('cydb_session');
     expect(options.httpOnly).toBe(true);
     const payload = await service.verifySession(reqWith({ [name]: token }));
     expect(payload?.contactId).toBe('1-ABC');
@@ -83,7 +83,7 @@ describe('PortalAuthService', () => {
 
     const token = (response.cookie.mock.calls[0] as string[])[1];
     const payload = await service.verifySession(
-      reqWith({ portal_session: token }),
+      reqWith({ cydb_session: token }),
     );
     expect(payload?.sub).toBe('bcsc-1');
     expect(payload?.contactId).toBeUndefined();
@@ -95,12 +95,12 @@ describe('PortalAuthService', () => {
       CAREGIVER_SECRET,
     );
     expect(
-      await service.verifySession(reqWith({ portal_session: caregiverToken })),
+      await service.verifySession(reqWith({ cydb_session: caregiverToken })),
     ).toBeNull();
 
     const noAudienceToken = jwt.sign({ ...user, jti: 'j2' }, PORTAL_SECRET);
     expect(
-      await service.verifySession(reqWith({ portal_session: noAudienceToken })),
+      await service.verifySession(reqWith({ cydb_session: noAudienceToken })),
     ).toBeNull();
 
     siebel.getContactByBcscId.mockResolvedValue(null);
@@ -109,7 +109,7 @@ describe('PortalAuthService', () => {
     const token = (response.cookie.mock.calls[0] as string[])[1];
     blacklist.isBlacklisted.mockResolvedValue(true);
     expect(
-      await service.verifySession(reqWith({ portal_session: token })),
+      await service.verifySession(reqWith({ cydb_session: token })),
     ).toBeNull();
   });
 
@@ -120,10 +120,10 @@ describe('PortalAuthService', () => {
     const token = (created.cookie.mock.calls[0] as string[])[1];
 
     const response = res();
-    await service.endSession(reqWith({ portal_session: token }), response);
+    await service.endSession(reqWith({ cydb_session: token }), response);
 
     expect(blacklist.blacklist).toHaveBeenCalledTimes(1);
     const cleared = response.clearCookie.mock.calls.map((c) => c[0] as string);
-    expect(cleared).toEqual(['portal_session', 'portal_id_token']);
+    expect(cleared).toEqual(['cydb_session', 'cydb_id_token']);
   });
 });

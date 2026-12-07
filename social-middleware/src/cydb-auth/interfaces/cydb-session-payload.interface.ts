@@ -1,10 +1,10 @@
-export interface PortalUserInfo {
+export interface CydbUserInfo {
   sub: string;
   email: string;
   name: string;
 }
 
-export interface PortalSessionPayload {
+export interface CydbSessionPayload {
   sub: string;
   email: string;
   name: string;
