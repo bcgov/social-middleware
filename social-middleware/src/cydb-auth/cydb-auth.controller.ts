@@ -30,13 +30,13 @@ import {
  * Login for the separate portal. Mirrors /auth/* but is independent of it:
  * it does not create caregiver users or trigger caregiver sync processes.
  *
- * Kong mode (USE_KONG_OIDC=true): Kong must protect /portal/auth/login and
- * /portal/auth/callback with its OIDC plugin and forward X-Userinfo.
+ * Kong mode (USE_KONG_OIDC=true): Kong must protect /cydb/auth/login and
+ * /cydb/auth/callback with its OIDC plugin and forward X-Userinfo.
  * Direct mode (USE_KONG_OIDC=false): redirects to BCSC; the redirect URI
- * {MIDDLEWARE_URL}/portal/auth/callback must be registered with BCSC.
+ * {MIDDLEWARE_URL}/cydb/auth/callback must be registered with BCSC.
  */
-@ApiTags('Portal Authentication')
-@Controller('portal/auth')
+@ApiTags('CYDB Portal Authentication')
+@Controller('cydb/auth')
 export class CydbAuthController {
   constructor(
     private readonly cydbAuthService: CydbAuthService,
@@ -50,7 +50,7 @@ export class CydbAuthController {
   private requireFrontendUrl(): string {
     const url = this.cydbAuthService.frontendUrl;
     if (!url) {
-      // Portal login is disabled until PORTAL_FRONTEND_URL is configured
+      // Portal login is disabled until CYDB_FRONTEND_URL is configured
       throw new NotFoundException();
     }
     return url;

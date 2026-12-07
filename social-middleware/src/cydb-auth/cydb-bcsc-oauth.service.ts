@@ -30,7 +30,7 @@ export class CydbBcscOAuthService {
 
   private get redirectUri(): string {
     const middlewareUrl = this.configService.get<string>('MIDDLEWARE_URL')!;
-    return `${middlewareUrl}/portal/auth/callback`;
+    return `${middlewareUrl}/cydb/auth/callback`;
   }
 
   private get clientId(): string {

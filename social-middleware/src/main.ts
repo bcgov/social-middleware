@@ -51,12 +51,12 @@ async function bootstrap() {
     const formsUrl = config.get<string>('FORMS_URL') || 'http://localhost:8080';
 
     // Enable CORS to handle preflight OPTIONS requests
-    const portalUrl = config.get<string>('PORTAL_FRONTEND_URL')?.trim();
+    const cydbUrl = config.get<string>('CYDB_FRONTEND_URL')?.trim();
     const allowedOrigins = [
       frontendUrl,
       apiUrl,
       formsUrl,
-      ...(portalUrl ? [portalUrl] : []),
+      ...(cydbUrl ? [cydbUrl] : []),
     ];
     logger.log('CORS Configuration:');
     logger.log('Allowed origins:', allowedOrigins);

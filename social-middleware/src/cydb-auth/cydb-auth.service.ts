@@ -33,9 +33,9 @@ export class CydbAuthService {
     this.logger.setContext(CydbAuthService.name);
   }
 
-  /** The portal is off unless PORTAL_FRONTEND_URL is set to a valid http(s) URL */
+  /** The portal is off unless CYDB_FRONTEND_URL is set to a valid http(s) URL */
   get frontendUrl(): string | null {
-    const raw = this.configService.get<string>('PORTAL_FRONTEND_URL')?.trim();
+    const raw = this.configService.get<string>('CYDB_FRONTEND_URL')?.trim();
     if (!raw) return null;
     try {
       const { protocol } = new URL(raw);

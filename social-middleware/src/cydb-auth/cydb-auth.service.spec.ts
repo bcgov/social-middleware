@@ -10,7 +10,7 @@ describe('CydbAuthService', () => {
     PORTAL_JWT_SECRET: PORTAL_SECRET,
     JWT_SECRET: CAREGIVER_SECRET,
     NODE_ENV: 'test',
-    PORTAL_FRONTEND_URL: 'http://localhost:5174/',
+    CYDB_FRONTEND_URL: 'http://localhost:5174/',
   };
   const configService = {
     get: jest.fn((key: string, def?: string) => env[key] ?? def),
@@ -44,11 +44,11 @@ describe('CydbAuthService', () => {
     );
   });
 
-  it('is disabled without PORTAL_FRONTEND_URL and trims a trailing slash otherwise', () => {
+  it('is disabled without CYDB_FRONTEND_URL and trims a trailing slash otherwise', () => {
     expect(service.frontendUrl).toBe('http://localhost:5174');
-    delete env.PORTAL_FRONTEND_URL;
+    delete env.CYDB_FRONTEND_URL;
     expect(service.frontendUrl).toBeNull();
-    env.PORTAL_FRONTEND_URL = 'http://localhost:5174/';
+    env.CYDB_FRONTEND_URL = 'http://localhost:5174/';
   });
 
   it('accepts users with no address or birthdate', () => {
