@@ -7,7 +7,6 @@ export enum RelationshipToPrimary {
   Sibling = 'Sibling',
   Grandparent = 'Grandparent',
   Grandchild = 'Grandchild',
-  Boarder = 'Boarder',
   Partner = 'Partner',
   Other = 'Other',
   ReliefProvider = 'Co Conspirator',

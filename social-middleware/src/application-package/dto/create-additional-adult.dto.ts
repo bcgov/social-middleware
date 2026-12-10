@@ -17,7 +17,6 @@ export const ADDITIONAL_ADULT_RELATIONSHIPS = [
   RelationshipToPrimary.Sibling,
   RelationshipToPrimary.Grandparent,
   RelationshipToPrimary.Grandchild,
-  RelationshipToPrimary.Boarder,
   RelationshipToPrimary.Other,
 ];
 

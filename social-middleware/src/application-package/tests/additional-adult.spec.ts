@@ -17,7 +17,7 @@ describe('POST /application-package/additional-adult', () => {
   const today = todayInPacific();
 
   const valid = {
-    relationshipToPrimary: 'Boarder',
+    relationshipToPrimary: 'Sibling',
     firstName: 'Sam',
     lastName: 'Lee',
     dateOfBirth: '1990-05-01',
@@ -98,8 +98,8 @@ describe('POST /application-package/additional-adult', () => {
       .find({ applicationPackageId: body.applicationPackageId })
       .lean();
     expect(members.map((m) => m.relationshipToPrimary).sort()).toEqual([
-      'Boarder',
       'Self',
+      'Sibling',
     ]);
     const added = members.find(
       (m) => m.householdMemberId === body.householdMemberId,
@@ -220,7 +220,7 @@ describe('POST /application-package/additional-adult', () => {
         applicationPackageId: created.applicationPackageId,
         firstName: 'Sam',
         lastName: 'Lee',
-        relationshipToPrimary: 'Boarder',
+        relationshipToPrimary: 'Sibling',
         moveInDate: today,
         submitted: false,
       }),
