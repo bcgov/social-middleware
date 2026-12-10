@@ -25,6 +25,8 @@ import { BcscSyncService } from './services/bcsc-sync.service';
 import { ProspectService } from './services/prospect.service';
 import { SrAttachmentService } from './services/sr-attachment.service';
 import { ScreeningSrService } from './services/screening-sr.service';
+import { KinshipReferralProcessor } from './queue/kinship-referral.processor';
+import { KinshipReferralQueueModule } from './queue/kinship-referral-queue.module';
 
 @Module({
   imports: [
@@ -39,6 +41,7 @@ import { ScreeningSrService } from './services/screening-sr.service';
     AttachmentsModule,
     NotificationModule,
     IcmStageQueueModule,
+    KinshipReferralQueueModule,
     ResourceCaseModule,
     forwardRef(() => ApplicationPackageQueueModule),
   ],
@@ -54,6 +57,7 @@ import { ScreeningSrService } from './services/screening-sr.service';
     CaregiverInvitationService,
     IcmStageSchedulerService,
     IcmStageProcessor,
+    KinshipReferralProcessor,
   ],
   exports: [
     ApplicationPackageService,

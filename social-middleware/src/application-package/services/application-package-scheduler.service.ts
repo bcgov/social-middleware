@@ -3,13 +3,13 @@ import { Cron } from '@nestjs/schedule';
 import { ConfigService } from '@nestjs/config';
 import { ApplicationPackageQueueService } from '../queue/application-package-queue.service';
 import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
-import { CaregiverInvitationService } from './caregiver-invitation.service';
+import { KinshipReferralQueueService } from '../queue/kinship-referral-queue.service';
 
 @Injectable()
 export class ApplicationPackageSchedulerService {
   constructor(
     private readonly queueService: ApplicationPackageQueueService,
-    private readonly caregiverInvitationService: CaregiverInvitationService,
+    private readonly kinshipReferralQueueService: KinshipReferralQueueService,
     private readonly configService: ConfigService,
     @InjectPinoLogger(ApplicationPackageSchedulerService.name)
     private readonly logger: PinoLogger,
@@ -37,6 +37,11 @@ export class ApplicationPackageSchedulerService {
       this.logger.error({ error }, 'Cron job failed during package scan');
     }
   }
+
+  /**
+   * Fires on every replica; the queue's fixed jobId ensures only one
+   * replica actually runs the poll per tick.
+   */
   @Cron('*/2 * * * *')
   async pollKinshipReferrals() {
     if (this.configService.get<string>('TEST_KINSHIP') === 'false') {
@@ -44,9 +49,9 @@ export class ApplicationPackageSchedulerService {
     }
     this.logger.info('Cron job triggered: polling Kinship referral SRs');
     try {
-      await this.caregiverInvitationService.pollKinshipReferrals();
+      await this.kinshipReferralQueueService.enqueuePoll();
     } catch (error) {
-      this.logger.error({ error }, 'Kinship referral poll cron failed');
+      this.logger.error({ error }, 'Failed to enqueue Kinship referral poll');
     }
   }
 }

@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { ApplicationPackageSchedulerService } from '../services/application-package-scheduler.service';
 import { ApplicationPackageQueueService } from '../queue/application-package-queue.service';
-import { CaregiverInvitationService } from '../services/caregiver-invitation.service';
+import { KinshipReferralQueueService } from '../queue/kinship-referral-queue.service';
 
 const mockLogger = {
   info: jest.fn(),
@@ -16,7 +16,7 @@ describe('ApplicationPackageSchedulerService', () => {
   let service: ApplicationPackageSchedulerService;
 
   const mockQueueService = { scanAndEnqueuePackages: jest.fn() };
-  const mockCaregiverInvitationService = { pollKinshipReferrals: jest.fn() };
+  const mockKinshipReferralQueueService = { enqueuePoll: jest.fn() };
   const mockConfigService = { get: jest.fn() };
 
   beforeEach(async () => {
@@ -27,8 +27,8 @@ describe('ApplicationPackageSchedulerService', () => {
         ApplicationPackageSchedulerService,
         { provide: ApplicationPackageQueueService, useValue: mockQueueService },
         {
-          provide: CaregiverInvitationService,
-          useValue: mockCaregiverInvitationService,
+          provide: KinshipReferralQueueService,
+          useValue: mockKinshipReferralQueueService,
         },
         { provide: ConfigService, useValue: mockConfigService },
         {
@@ -44,40 +44,36 @@ describe('ApplicationPackageSchedulerService', () => {
   });
 
   describe('pollKinshipReferrals', () => {
-    it('does not run when TEST_KINSHIP is "false"', async () => {
+    it('does not enqueue when TEST_KINSHIP is "false"', async () => {
       mockConfigService.get.mockReturnValue('false');
 
       await service.pollKinshipReferrals();
 
       expect(
-        mockCaregiverInvitationService.pollKinshipReferrals,
+        mockKinshipReferralQueueService.enqueuePoll,
       ).not.toHaveBeenCalled();
     });
 
-    it('runs when TEST_KINSHIP is unset', async () => {
+    it('enqueues when TEST_KINSHIP is unset', async () => {
       mockConfigService.get.mockReturnValue(undefined);
 
       await service.pollKinshipReferrals();
 
-      expect(
-        mockCaregiverInvitationService.pollKinshipReferrals,
-      ).toHaveBeenCalled();
+      expect(mockKinshipReferralQueueService.enqueuePoll).toHaveBeenCalled();
     });
 
-    it('runs when TEST_KINSHIP is any value other than "false"', async () => {
+    it('enqueues when TEST_KINSHIP is any value other than "false"', async () => {
       mockConfigService.get.mockReturnValue('true');
 
       await service.pollKinshipReferrals();
 
-      expect(
-        mockCaregiverInvitationService.pollKinshipReferrals,
-      ).toHaveBeenCalled();
+      expect(mockKinshipReferralQueueService.enqueuePoll).toHaveBeenCalled();
     });
 
-    it('catches and logs errors from the invitation service without throwing', async () => {
+    it('catches and logs enqueue errors without throwing', async () => {
       mockConfigService.get.mockReturnValue(undefined);
-      mockCaregiverInvitationService.pollKinshipReferrals.mockRejectedValue(
-        new Error('boom'),
+      mockKinshipReferralQueueService.enqueuePoll.mockRejectedValue(
+        new Error('redis down'),
       );
 
       await expect(service.pollKinshipReferrals()).resolves.toBeUndefined();
