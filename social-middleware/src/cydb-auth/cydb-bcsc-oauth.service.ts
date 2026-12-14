@@ -64,7 +64,7 @@ export class CydbBcscOAuthService {
     });
 
     return {
-      url: `${this.authority}/authorize?${params.toString()}`,
+      url: `${this.authority}/protocol/openid-connect/auth?${params.toString()}`,
       pkce: { state, codeVerifier },
     };
   }
