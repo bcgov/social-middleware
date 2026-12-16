@@ -12,10 +12,20 @@ import {
 } from './interfaces/cydb-session-payload.interface';
 
 export const CYDB_SESSION_COOKIE = 'cydb_session';
+export const CYDB_REFRESH_COOKIE = 'cydb_refresh';
 export const CYDB_ID_TOKEN_COOKIE = 'cydb_id_token';
 export const CYDB_OAUTH_COOKIE = 'cydb_pkce';
 const PORTAL_AUDIENCE = 'portal';
+const REFRESH_AUDIENCE = 'portal-refresh';
 const SESSION_SECONDS = 4 * 60 * 60;
+const REFRESH_SECONDS = 30 * 60;
+const ABSOLUTE_SESSION_SECONDS = 10 * 60 * 60;
+
+interface CydbRefreshPayload extends CydbSessionPayload {
+  sessionId: string;
+  sessionExpiresAt: number;
+  exp: number;
+}
 
 /**
  * Session handling for the separate portal. Deliberately independent of the
@@ -95,25 +105,44 @@ export class CydbAuthService {
 
   async createSession(userInfo: CydbUserInfo, res: Response): Promise<void> {
     const contactId = await this.matchContact(userInfo.sub);
-
-    const token = jwt.sign(
-      {
-        sub: userInfo.sub,
-        email: userInfo.email,
-        name: userInfo.name,
-        ...(contactId && { contactId }),
-        jti: uuidv4(),
-      },
-      this.secret,
-      { expiresIn: SESSION_SECONDS, audience: PORTAL_AUDIENCE },
+    this.issueTokens(
+      { ...userInfo, ...(contactId && { contactId }) },
+      uuidv4(),
+      Math.floor(Date.now() / 1000) + ABSOLUTE_SESSION_SECONDS,
+      res,
     );
+    this.logger.info({ contactMatched: !!contactId }, 'Portal session created');
+  }
+
+  private issueTokens(
+    user: CydbUserInfo & { contactId?: string },
+    sessionId: string,
+    sessionExpiresAt: number,
+    res: Response,
+  ): void {
+    const remaining = sessionExpiresAt - Math.floor(Date.now() / 1000);
+    const sessionLifetime = Math.min(SESSION_SECONDS, remaining);
+    const refreshLifetime = Math.min(REFRESH_SECONDS, remaining);
+    const claims = { ...user, sessionId, sessionExpiresAt };
+    const token = jwt.sign({ ...claims, jti: uuidv4() }, this.secret, {
+      expiresIn: sessionLifetime,
+      audience: PORTAL_AUDIENCE,
+    });
+    const refreshToken = jwt.sign({ ...claims, jti: uuidv4() }, this.secret, {
+      expiresIn: refreshLifetime,
+      audience: REFRESH_AUDIENCE,
+    });
 
     res.cookie(
       CYDB_SESSION_COOKIE,
       token,
-      this.cookieOptions('strict', SESSION_SECONDS * 1000),
+      this.cookieOptions('strict', sessionLifetime * 1000),
     );
-    this.logger.info({ contactMatched: !!contactId }, 'Portal session created');
+    res.cookie(
+      CYDB_REFRESH_COOKIE,
+      refreshToken,
+      this.cookieOptions('strict', refreshLifetime * 1000),
+    );
   }
 
   /** Returns the payload for a valid, non-revoked portal session, otherwise null */
@@ -123,23 +152,49 @@ export class CydbAuthService {
     ];
     if (!token) return null;
 
-    try {
-      const decoded = jwt.verify(token, this.secret, {
-        audience: PORTAL_AUDIENCE,
-      });
-      if (!this.isPayload(decoded)) return null;
-      if (await this.tokenBlacklistService.isBlacklisted(decoded.jti)) {
-        return null;
-      }
-      return decoded;
-    } catch {
-      return null;
+    const decoded = this.verifyToken(token, PORTAL_AUDIENCE);
+    if (!decoded || (await this.isRevoked(decoded))) return null;
+    return decoded;
+  }
+
+  async refreshSession(req: Request, res: Response): Promise<boolean> {
+    const payload = this.readRefreshToken(req);
+    if (!payload || (await this.isRevoked(payload))) return false;
+
+    const remaining = payload.exp - Math.floor(Date.now() / 1000);
+    if (
+      remaining <= 0 ||
+      !(await this.tokenBlacklistService.blacklistOnce(payload.jti, remaining))
+    ) {
+      return false;
     }
+
+    const { sub, email, name, contactId, sessionId, sessionExpiresAt } =
+      payload;
+    if (sessionExpiresAt <= Math.floor(Date.now() / 1000)) return false;
+    this.issueTokens(
+      { sub, email, name, contactId },
+      sessionId,
+      sessionExpiresAt,
+      res,
+    );
+    return true;
   }
 
   async endSession(req: Request, res: Response): Promise<void> {
     const payload = await this.verifySession(req);
-    if (payload?.exp) {
+    const refresh = this.readRefreshToken(req);
+    const session = payload?.sessionId ? payload : refresh;
+    if (session?.sessionId && session.sessionExpiresAt) {
+      const remaining =
+        session.sessionExpiresAt - Math.floor(Date.now() / 1000);
+      if (remaining > 0) {
+        await this.tokenBlacklistService.blacklist(
+          session.sessionId,
+          remaining,
+        );
+      }
+    } else if (payload?.exp) {
       const remaining = payload.exp - Math.floor(Date.now() / 1000);
       if (remaining > 0) {
         await this.tokenBlacklistService.blacklist(payload.jti, remaining);
@@ -147,14 +202,61 @@ export class CydbAuthService {
     }
     const options = this.cookieOptions('strict');
     res.clearCookie(CYDB_SESSION_COOKIE, options);
+    res.clearCookie(CYDB_REFRESH_COOKIE, options);
     res.clearCookie(CYDB_ID_TOKEN_COOKIE, options);
+  }
+
+  private verifyToken(
+    token: string,
+    audience: string,
+  ): CydbSessionPayload | null {
+    let decoded: string | jwt.JwtPayload;
+    try {
+      decoded = jwt.verify(token, this.secret, { audience });
+    } catch (error) {
+      if (error instanceof jwt.JsonWebTokenError) return null;
+      throw error;
+    }
+    if (!this.isPayload(decoded)) return null;
+    if (
+      decoded.sessionExpiresAt !== undefined &&
+      decoded.sessionExpiresAt <= Math.floor(Date.now() / 1000)
+    ) {
+      return null;
+    }
+    return decoded;
+  }
+
+  private readRefreshToken(req: Request): CydbRefreshPayload | null {
+    const token = (req.cookies as Record<string, string> | undefined)?.[
+      CYDB_REFRESH_COOKIE
+    ];
+    if (!token) return null;
+    const payload = this.verifyToken(token, REFRESH_AUDIENCE);
+    if (
+      !payload ||
+      typeof payload.sessionId !== 'string' ||
+      typeof payload.sessionExpiresAt !== 'number' ||
+      typeof payload.exp !== 'number'
+    ) {
+      return null;
+    }
+    return payload as CydbRefreshPayload;
+  }
+
+  private async isRevoked(payload: CydbSessionPayload): Promise<boolean> {
+    return (
+      (await this.tokenBlacklistService.isBlacklisted(payload.jti)) ||
+      (!!payload.sessionId &&
+        (await this.tokenBlacklistService.isBlacklisted(payload.sessionId)))
+    );
   }
 
   setIdTokenCookie(res: Response, idToken: string): void {
     res.cookie(
       CYDB_ID_TOKEN_COOKIE,
       idToken,
-      this.cookieOptions('strict', SESSION_SECONDS * 1000),
+      this.cookieOptions('strict', ABSOLUTE_SESSION_SECONDS * 1000),
     );
   }
 
@@ -183,7 +285,11 @@ export class CydbAuthService {
       typeof v.email === 'string' &&
       typeof v.name === 'string' &&
       typeof v.jti === 'string' &&
-      (v.contactId === undefined || typeof v.contactId === 'string')
+      (v.contactId === undefined || typeof v.contactId === 'string') &&
+      (v.sessionId === undefined || typeof v.sessionId === 'string') &&
+      (v.sessionExpiresAt === undefined ||
+        typeof v.sessionExpiresAt === 'number') &&
+      (v.sessionId === undefined) === (v.sessionExpiresAt === undefined)
     );
   }
 }

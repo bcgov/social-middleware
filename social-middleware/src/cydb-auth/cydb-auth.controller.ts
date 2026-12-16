@@ -1,9 +1,11 @@
 import {
   Controller,
   Get,
+  HttpCode,
   HttpException,
   HttpStatus,
   NotFoundException,
+  Post,
   Req,
   Res,
   UseGuards,
@@ -12,10 +14,7 @@ import { ConfigService } from '@nestjs/config';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import { PinoLogger } from 'nestjs-pino';
-import {
-  CydbBcscOAuthService,
-  CydbPkceData,
-} from './cydb-bcsc-oauth.service';
+import { CydbBcscOAuthService, CydbPkceData } from './cydb-bcsc-oauth.service';
 import {
   CYDB_ID_TOKEN_COOKIE,
   CYDB_OAUTH_COOKIE,
@@ -144,6 +143,24 @@ export class CydbAuthController {
       contactMatched: !!payload.contactId,
       expiresAt: payload.exp ? payload.exp * 1000 : 0,
     };
+  }
+
+  @Post('refresh')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Rotate the portal refresh token and renew the session',
+  })
+  async refresh(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<void> {
+    this.requireFrontendUrl();
+    if (!(await this.cydbAuthService.refreshSession(req, res))) {
+      throw new HttpException(
+        { error: 'Not authenticated' },
+        HttpStatus.UNAUTHORIZED,
+      );
+    }
   }
 
   @Get('me')
