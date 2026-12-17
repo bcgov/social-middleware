@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { AxiosError } from 'axios';
 import { PinoLogger } from 'nestjs-pino';
 import { firstValueFrom } from 'rxjs';
+import { formatDateForSiebel } from '../common/utils/date.util';
 import {
   CaregiverTypeItem,
   CaregiverTypesResponse,
@@ -77,6 +78,34 @@ export interface SiebelCaseContact {
   Age?: string;
   'Person ID ICM'?: string;
   [key: string]: unknown;
+}
+
+export interface SiebelPortalSRQuery {
+  contactId: string;
+  srType: string;
+  srSubType?: string;
+  activeStatuses: string[];
+}
+
+const PORTAL_SR_PAGE_SIZE = 100;
+const SAFE_SEARCH_SPEC_VALUE = /^[^'"\\]+$/;
+
+/** True when the value can be embedded in a single-quoted SearchSpec literal */
+export function isSafeSearchSpecValue(value: string): boolean {
+  return SAFE_SEARCH_SPEC_VALUE.test(value);
+}
+
+/** Wraps a value in single quotes for a SearchSpec; throws on unsafe characters */
+export function quoteSearchSpecValue(value: string): string {
+  if (!isSafeSearchSpecValue(value)) {
+    throw new Error('Unsafe value for Siebel SearchSpec');
+  }
+  return `'${value}'`;
+}
+
+function toArray<T>(items: T | T[] | undefined): T[] {
+  if (items === undefined || items === null) return [];
+  return Array.isArray(items) ? items : [items];
 }
 
 export class SiebelApiError extends Error {
@@ -171,11 +200,12 @@ export class SiebelApiService {
 
   async getContactByBcscId(
     bcscId: string,
+    additionalSearchSpec?: string,
   ): Promise<SiebelContactResponse | null> {
     const endpoint = '/ICMContact/ICMContact';
 
     const params = {
-      SearchSpec: `([ICM BCSC DID] = '${bcscId}' )`,
+      SearchSpec: `([ICM BCSC DID] = '${bcscId}'${additionalSearchSpec ? ` AND ${additionalSearchSpec}` : ''} )`,
       fields: 'Id',
       ChildLinks: 'None',
     };
@@ -259,7 +289,134 @@ export class SiebelApiService {
     };
   }
 
+  /**
+   * Service requests linked to an ICM contact, reached through the contact
+   * (/ICMContact/ICMContact/{id}/ServiceRequest), restricted to one SR type
+   * and the given active statuses. Returns every SR field. Pages through all
+   * results.
+   */
+  async getServiceRequestsForPortal(
+    query: SiebelPortalSRQuery,
+  ): Promise<SiebelSRResponse[]> {
+    const endpoint = `/ICMContact/ICMContact/${encodeURIComponent(query.contactId)}/ServiceRequest`;
+    const clauses = [`[SR Type]=${quoteSearchSpecValue(query.srType)}`];
+    if (query.srSubType) {
+      clauses.push(`[SR Sub Type]=${quoteSearchSpecValue(query.srSubType)}`);
+    }
+    if (query.activeStatuses.length > 0) {
+      const statuses = query.activeStatuses
+        .map((status) => `[Status]=${quoteSearchSpecValue(status)}`)
+        .join(' OR ');
+      clauses.push(`(${statuses})`);
+    }
+    const baseParams = {
+      SearchSpec: `(${clauses.join(' AND ')})`,
+      ViewMode: 'Organization',
+      ChildLinks: 'None',
+      PageSize: PORTAL_SR_PAGE_SIZE,
+    };
+
+    const results: SiebelSRResponse[] = [];
+    let offset = 0;
+    let total: number | undefined;
+
+    try {
+      // Ends on an empty page, the reported total, or a short page
+      for (let page = 0; ; page++) {
+        const { data, headers } = await this.getWithHeaders<{
+          items?: SiebelSRResponse | SiebelSRResponse[];
+          Id?: string;
+          [key: string]: unknown;
+        }>(endpoint, {
+          ...baseParams,
+          StartRowNum: offset,
+          ...(page === 0 && { recordcountneeded: true }),
+        });
+
+        if (page === 0) {
+          const parsed = Number(headers['total-record-count']);
+          total = Number.isFinite(parsed) ? parsed : undefined;
+          if (total === undefined) {
+            this.logger.warn(
+              { endpoint },
+              'total-record-count header missing, paging until a short page',
+            );
+          }
+        }
+
+        const items = data.items
+          ? toArray(data.items)
+          : data.Id
+            ? [data as SiebelSRResponse]
+            : [];
+        results.push(...items);
+        offset += items.length;
+
+        if (
+          items.length === 0 ||
+          (total !== undefined
+            ? offset >= total
+            : items.length < PORTAL_SR_PAGE_SIZE)
+        ) {
+          break;
+        }
+      }
+    } catch (error) {
+      if (error instanceof SiebelApiError && error.status === 404) {
+        return results;
+      }
+      throw error;
+    }
+
+    return results;
+  }
+
+  /**
+   * True when the contact holds the role on the service request and the link
+   * has no end date or one after today. Everything is filtered by SearchSpec.
+   */
+  async hasActiveServiceRequestContact(
+    serviceRequestId: string,
+    contactId: string,
+    role: string,
+    now: Date = new Date(),
+  ): Promise<boolean> {
+    const endpoint = `/ServiceRequest/ServiceRequest/${encodeURIComponent(serviceRequestId)}/Contact`;
+    // End Date must be after today, i.e. on or after tomorrow's date
+    const tomorrow = formatDateForSiebel(
+      new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1),
+    );
+    const params = {
+      SearchSpec: `([Id]=${quoteSearchSpecValue(contactId)} AND [Role]=${quoteSearchSpecValue(role)} AND ([End Date] IS NULL OR [End Date]>=${quoteSearchSpecValue(tomorrow)}))`,
+      fields: 'Id',
+      ViewMode: 'Organization',
+      ChildLinks: 'None',
+    };
+
+    try {
+      const result = await this.get<{
+        items?: SiebelCaseContact | SiebelCaseContact[];
+        Id?: string;
+        [key: string]: unknown;
+      }>(endpoint, params);
+
+      return toArray(result.items).length > 0 || !!result.Id;
+    } catch (error) {
+      if (error instanceof SiebelApiError && error.status === 404) {
+        return false;
+      }
+      throw error;
+    }
+  }
+
   async get<T>(endpoint: string, params?: Record<string, any>): Promise<T> {
+    return (await this.getWithHeaders<T>(endpoint, params)).data;
+  }
+
+  async getWithHeaders<T>(
+    endpoint: string,
+    params?: Record<string, any>,
+  ): Promise<{ data: T; headers: Record<string, unknown> }> {
     try {
       const headers = await this.getHeaders();
       const url = `${this.baseUrl}${endpoint}`;
@@ -269,7 +426,10 @@ export class SiebelApiService {
       );
 
       this.logger.trace({ endpoint, params }, 'GET request successful');
-      return response.data;
+      return {
+        data: response.data,
+        headers: response.headers ?? {},
+      };
     } catch (error: unknown) {
       if (error instanceof AxiosError) {
         const errorData = error.response?.data as unknown;
