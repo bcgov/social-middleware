@@ -87,6 +87,13 @@ export interface SiebelPortalSRQuery {
   activeStatuses: string[];
 }
 
+export interface SiebelPortalCaseQuery {
+  contactId: string;
+  caseType: string;
+  caseSubType?: string;
+  activeStatuses: string[];
+}
+
 const PORTAL_SR_PAGE_SIZE = 100;
 const SAFE_SEARCH_SPEC_VALUE = /^[^'"\\]+$/;
 
@@ -298,13 +305,52 @@ export class SiebelApiService {
   async getServiceRequestsForPortal(
     query: SiebelPortalSRQuery,
   ): Promise<SiebelSRResponse[]> {
-    const endpoint = `/ICMContact/ICMContact/${encodeURIComponent(query.contactId)}/ServiceRequest`;
-    const clauses = [`[SR Type]=${quoteSearchSpecValue(query.srType)}`];
-    if (query.srSubType) {
-      clauses.push(`[SR Sub Type]=${quoteSearchSpecValue(query.srSubType)}`);
+    return this.getPortalRecordsForContact(
+      query.contactId,
+      'ServiceRequest',
+      'SR Type',
+      'SR Sub Type',
+      query.srType,
+      query.srSubType,
+      query.activeStatuses,
+    );
+  }
+
+  /**
+   * Cases linked to an ICM contact (/ICMContact/ICMContact/{id}/Case),
+   * restricted to one case type and the given active statuses. Returns every
+   * case field. Pages through all results.
+   */
+  async getCasesForPortal(
+    query: SiebelPortalCaseQuery,
+  ): Promise<Record<string, unknown>[]> {
+    return this.getPortalRecordsForContact(
+      query.contactId,
+      'Case',
+      'Type',
+      'Case Sub Type',
+      query.caseType,
+      query.caseSubType,
+      query.activeStatuses,
+    );
+  }
+
+  private async getPortalRecordsForContact(
+    contactId: string,
+    relation: 'ServiceRequest' | 'Case',
+    typeField: string,
+    subTypeField: string,
+    type: string,
+    subType: string | undefined,
+    activeStatuses: string[],
+  ): Promise<SiebelSRResponse[]> {
+    const endpoint = `/ICMContact/ICMContact/${encodeURIComponent(contactId)}/${relation}`;
+    const clauses = [`[${typeField}]=${quoteSearchSpecValue(type)}`];
+    if (subType) {
+      clauses.push(`[${subTypeField}]=${quoteSearchSpecValue(subType)}`);
     }
-    if (query.activeStatuses.length > 0) {
-      const statuses = query.activeStatuses
+    if (activeStatuses.length > 0) {
+      const statuses = activeStatuses
         .map((status) => `[Status]=${quoteSearchSpecValue(status)}`)
         .join(' OR ');
       clauses.push(`(${statuses})`);
@@ -381,7 +427,35 @@ export class SiebelApiService {
     role: string,
     now: Date = new Date(),
   ): Promise<boolean> {
-    const endpoint = `/ServiceRequest/ServiceRequest/${encodeURIComponent(serviceRequestId)}/Contact`;
+    return this.hasActiveContact(
+      `/ServiceRequest/ServiceRequest/${encodeURIComponent(serviceRequestId)}/Contact`,
+      contactId,
+      role,
+      now,
+    );
+  }
+
+  /** Same check as hasActiveServiceRequestContact, on a case */
+  async hasActiveCaseContact(
+    caseId: string,
+    contactId: string,
+    role: string,
+    now: Date = new Date(),
+  ): Promise<boolean> {
+    return this.hasActiveContact(
+      `/Cases/Case/${encodeURIComponent(caseId)}/Contact`,
+      contactId,
+      role,
+      now,
+    );
+  }
+
+  private async hasActiveContact(
+    endpoint: string,
+    contactId: string,
+    role: string,
+    now: Date,
+  ): Promise<boolean> {
     // End Date must be after today, i.e. on or after tomorrow's date
     const tomorrow = formatDateForSiebel(
       new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1),

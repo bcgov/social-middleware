@@ -11,6 +11,8 @@ describe('CydbPortalService', () => {
     getContactByBcscId: jest.fn(),
     getServiceRequestsForPortal: jest.fn(),
     hasActiveServiceRequestContact: jest.fn(),
+    getCasesForPortal: jest.fn(),
+    hasActiveCaseContact: jest.fn(),
   };
   const logger = {
     setContext: jest.fn(),
@@ -32,11 +34,15 @@ describe('CydbPortalService', () => {
     env.CYDB_PORTAL_REQUIRE_PORTAL_ACCESS = 'false';
     env.CYDB_PORTAL_SR_TYPE = 'Child Youth Disability Benefit';
     env.CYDB_PORTAL_SR_ACTIVE_STATUSES = 'Open';
+    env.CYDB_PORTAL_CASE_TYPE = 'CYSN Programs';
+    env.CYDB_PORTAL_CASE_ACTIVE_STATUSES = 'Open';
     env.CYDB_PORTAL_ROLE = 'Agreement Signatory';
     env.CYDB_PORTAL_ACCESS_VALUE = 'Granted';
     siebel.getContactByBcscId.mockResolvedValue({ Id: CONTACT });
     siebel.getServiceRequestsForPortal.mockResolvedValue([{ Id: 'sr-1' }]);
     siebel.hasActiveServiceRequestContact.mockResolvedValue(true);
+    siebel.getCasesForPortal.mockResolvedValue([{ Id: 'case-1' }]);
+    siebel.hasActiveCaseContact.mockResolvedValue(true);
   });
 
   it('returns the SRs found by the query where the user is an active signatory', async () => {
@@ -170,6 +176,45 @@ describe('CydbPortalService', () => {
       'sr-1',
       CONTACT,
       'Signer',
+    );
+  });
+
+  describe('cases', () => {
+    it('returns cases found through the contact where the user is an active signatory', async () => {
+      siebel.getCasesForPortal.mockResolvedValue([
+        { Id: 'case-a' },
+        { Id: 'case-b' },
+      ]);
+      siebel.hasActiveCaseContact.mockImplementation((id: string) =>
+        Promise.resolve(id === 'case-a'),
+      );
+
+      const result = await build().getCases(DID);
+
+      expect(result).toEqual([{ Id: 'case-a' }]);
+      expect(siebel.getCasesForPortal).toHaveBeenCalledWith({
+        contactId: CONTACT,
+        caseType: 'CYSN Programs',
+        caseSubType: undefined,
+        activeStatuses: ['Open'],
+      });
+      expect(siebel.hasActiveCaseContact).toHaveBeenCalledWith(
+        'case-a',
+        CONTACT,
+        'Agreement Signatory',
+      );
+    });
+
+    it.each(['CYDB_PORTAL_CASE_TYPE', 'CYDB_PORTAL_CASE_ACTIVE_STATUSES'])(
+      'returns nothing when %s is unset, without affecting service requests',
+      async (key) => {
+        delete env[key];
+        const service = build();
+
+        expect(await service.getCases(DID)).toEqual([]);
+        expect(siebel.getCasesForPortal).not.toHaveBeenCalled();
+        expect(await service.getServiceRequests(DID)).toHaveLength(1);
+      },
     );
   });
 });

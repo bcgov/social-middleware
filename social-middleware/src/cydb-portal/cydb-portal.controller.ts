@@ -1,7 +1,8 @@
 import {
-  BadGatewayException,
   Controller,
   Get,
+  HttpException,
+  HttpStatus,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -19,6 +20,21 @@ import { CydbPortalService } from './cydb-portal.service';
  * controllers: only the portal session cookie is accepted, and the BCSC ID
  * always comes from that session, never from the request.
  */
+/**
+ * Passes ICM's own status code and message through, since they can be
+ * esoteric. Falls back to 502 when ICM gave no usable HTTP status.
+ */
+function toUpstreamException(error: SiebelApiError): HttpException {
+  const status =
+    error.status !== undefined && error.status >= 400 && error.status <= 599
+      ? error.status
+      : HttpStatus.BAD_GATEWAY;
+  return new HttpException(
+    { statusCode: status, error: 'Siebel API error', message: error.message },
+    status,
+  );
+}
+
 @ApiTags('CYDB Portal')
 @Controller('cydb/portal')
 @UseGuards(CydbSessionGuard)
@@ -45,7 +61,25 @@ export class CydbPortalController {
     } catch (error) {
       if (error instanceof SiebelApiError) {
         this.logger.error({ err: error }, 'Portal SR lookup failed upstream');
-        throw new BadGatewayException('ICM request failed');
+        throw toUpstreamException(error);
+      }
+      throw error;
+    }
+  }
+
+  @Get('cases')
+  @ApiOperation({
+    summary: 'Active cases where the signed-in user is an Agreement Signatory',
+  })
+  async getCases(@Req() req: CydbAuthenticatedRequest) {
+    try {
+      // TODO: all case fields are returned for now; narrow before real users
+      const cases = await this.portalService.getCases(req.cydbUser!.sub);
+      return { cases };
+    } catch (error) {
+      if (error instanceof SiebelApiError) {
+        this.logger.error({ err: error }, 'Portal case lookup failed upstream');
+        throw toUpstreamException(error);
       }
       throw error;
     }

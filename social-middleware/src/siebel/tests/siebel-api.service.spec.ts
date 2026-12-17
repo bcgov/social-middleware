@@ -1051,6 +1051,44 @@ describe('SiebelApiService portal SR lookups', () => {
     expect(result).toHaveLength(100);
   });
 
+  it('queries the contact Case child by type, sub type and status', async () => {
+    httpService.get.mockReturnValue(page(rows(1), 1));
+
+    await service.getCasesForPortal({
+      contactId: 'c/1',
+      caseType: 'Some Type',
+      caseSubType: 'Sub',
+      activeStatuses: ['Open'],
+    });
+
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/ICMContact/ICMContact/c%2F1/Case',
+    );
+    expect(paramsOf(0).SearchSpec).toBe(
+      "([Type]='Some Type' AND [Case Sub Type]='Sub' AND ([Status]='Open'))",
+    );
+    expect(paramsOf(0).fields).toBeUndefined();
+  });
+
+  it('checks the case Contact child by contact, role and end date', async () => {
+    httpService.get.mockReturnValue(of({ data: { items: [{ Id: 'c-1' }] } }));
+
+    const result = await service.hasActiveCaseContact(
+      'case/1',
+      'c-1',
+      'Role',
+      new Date(2026, 11, 31),
+    );
+
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/Cases/Case/case%2F1/Contact',
+    );
+    expect(paramsOf(0).SearchSpec).toBe(
+      "([Id]='c-1' AND [Role]='Role' AND ([End Date] IS NULL OR [End Date]>='01/01/2027'))",
+    );
+    expect(result).toBe(true);
+  });
+
   it('refuses values that could break out of the SearchSpec', async () => {
     await expect(
       service.getServiceRequestsForPortal({ ...query, srType: "x' OR '1'='1" }),

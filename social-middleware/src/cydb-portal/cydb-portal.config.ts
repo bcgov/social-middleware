@@ -4,6 +4,9 @@ export interface CydbPortalConfig {
   srType: string;
   srSubType?: string;
   srActiveStatuses: string[];
+  caseType: string;
+  caseSubType?: string;
+  caseActiveStatuses: string[];
   role: string;
   requirePortalAccess: boolean;
   portalAccessField: string;
@@ -30,6 +33,9 @@ export function loadCydbPortalConfig(
     srType: get('CYDB_PORTAL_SR_TYPE', ''),
     srSubType: get('CYDB_PORTAL_SR_SUB_TYPE', '') || undefined,
     srActiveStatuses: list(get('CYDB_PORTAL_SR_ACTIVE_STATUSES', '')),
+    caseType: get('CYDB_PORTAL_CASE_TYPE', ''),
+    caseSubType: get('CYDB_PORTAL_CASE_SUB_TYPE', '') || undefined,
+    caseActiveStatuses: list(get('CYDB_PORTAL_CASE_ACTIVE_STATUSES', '')),
     role: get('CYDB_PORTAL_ROLE', ''),
     // Only an explicit "false" disables the check, so a typo fails closed
     requirePortalAccess:
