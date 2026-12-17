@@ -19,6 +19,7 @@ describe('CydbAuthService', () => {
   const blacklist = {
     isBlacklisted: jest.fn().mockResolvedValue(false),
     blacklist: jest.fn().mockResolvedValue(undefined),
+    blacklistOnce: jest.fn().mockResolvedValue(true),
   };
   const logger = { setContext: jest.fn(), info: jest.fn(), error: jest.fn() };
 
@@ -35,7 +36,9 @@ describe('CydbAuthService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    blacklist.isBlacklisted.mockResolvedValue(false);
+    blacklist.isBlacklisted.mockReset().mockResolvedValue(false);
+    blacklist.blacklist.mockReset().mockResolvedValue(undefined);
+    blacklist.blacklistOnce.mockReset().mockResolvedValue(true);
     service = new CydbAuthService(
       configService as never,
       siebel as never,
@@ -124,6 +127,160 @@ describe('CydbAuthService', () => {
 
     expect(blacklist.blacklist).toHaveBeenCalledTimes(1);
     const cleared = response.clearCookie.mock.calls.map((c) => c[0] as string);
-    expect(cleared).toEqual(['cydb_session', 'cydb_id_token']);
+    expect(cleared).toEqual(['cydb_session', 'cydb_refresh', 'cydb_id_token']);
+  });
+
+  it('rotates refresh tokens, rejects replay, and revokes the family on logout', async () => {
+    const revoked = new Set<string>();
+    blacklist.isBlacklisted.mockImplementation((id: string) =>
+      Promise.resolve(revoked.has(id)),
+    );
+    blacklist.blacklist.mockImplementation((id: string) => {
+      revoked.add(id);
+      return Promise.resolve();
+    });
+    blacklist.blacklistOnce.mockImplementation((id: string) => {
+      if (revoked.has(id)) return Promise.resolve(false);
+      revoked.add(id);
+      return Promise.resolve(true);
+    });
+    siebel.getContactByBcscId.mockResolvedValue({ Id: 'contact-1' });
+    const created = res();
+    await service.createSession(user, created);
+    const originalSession = created.cookie.mock.calls[0][1] as string;
+    const originalRefresh = created.cookie.mock.calls[1][1] as string;
+    const refreshRequest = reqWith({ cydb_refresh: originalRefresh });
+    const rotated = res();
+
+    expect(await service.refreshSession(refreshRequest, rotated)).toBe(true);
+    expect(await service.refreshSession(refreshRequest, res())).toBe(false);
+    const newSession = rotated.cookie.mock.calls[0][1] as string;
+    const newRefresh = rotated.cookie.mock.calls[1][1] as string;
+    expect(newRefresh).not.toBe(originalRefresh);
+    expect(
+      (await service.verifySession(reqWith({ cydb_session: newSession })))
+        ?.contactId,
+    ).toBe('contact-1');
+    expect(siebel.getContactByBcscId).toHaveBeenCalledTimes(1);
+
+    await service.endSession(
+      reqWith({ cydb_session: originalSession, cydb_refresh: originalRefresh }),
+      res(),
+    );
+    expect(
+      await service.verifySession(reqWith({ cydb_session: newSession })),
+    ).toBeNull();
+    expect(
+      await service.refreshSession(
+        reqWith({ cydb_refresh: newRefresh }),
+        res(),
+      ),
+    ).toBe(false);
+  });
+
+  it('rejects missing, invalid, expired and wrong-audience refresh tokens', async () => {
+    jest.useFakeTimers();
+    try {
+      siebel.getContactByBcscId.mockResolvedValue(null);
+      const created = res();
+      await service.createSession(user, created);
+      const session = created.cookie.mock.calls[0][1] as string;
+      const refresh = created.cookie.mock.calls[1][1] as string;
+      expect(await service.refreshSession(reqWith({}), res())).toBe(false);
+      expect(
+        await service.refreshSession(
+          reqWith({ cydb_refresh: 'invalid' }),
+          res(),
+        ),
+      ).toBe(false);
+      expect(
+        await service.refreshSession(reqWith({ cydb_refresh: session }), res()),
+      ).toBe(false);
+      expect(
+        await service.verifySession(reqWith({ cydb_session: refresh })),
+      ).toBeNull();
+      jest.advanceTimersByTime(30 * 60 * 1000);
+      expect(
+        await service.refreshSession(reqWith({ cydb_refresh: refresh }), res()),
+      ).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('surfaces blacklist failures rather than accepting a refresh', async () => {
+    siebel.getContactByBcscId.mockResolvedValue(null);
+    const created = res();
+    await service.createSession(user, created);
+    blacklist.isBlacklisted.mockRejectedValue(new Error('redis unavailable'));
+    await expect(
+      service.refreshSession(
+        reqWith({ cydb_refresh: created.cookie.mock.calls[1][1] as string }),
+        res(),
+      ),
+    ).rejects.toThrow('redis unavailable');
+  });
+
+  it('revokes the refresh family on logout even without a session cookie', async () => {
+    siebel.getContactByBcscId.mockResolvedValue(null);
+    const created = res();
+    await service.createSession(user, created);
+    const refresh = created.cookie.mock.calls[1][1] as string;
+    const payload = jwt.decode(refresh) as jwt.JwtPayload;
+
+    await service.endSession(reqWith({ cydb_refresh: refresh }), res());
+    expect(blacklist.blacklist).toHaveBeenCalledWith(
+      payload.sessionId,
+      expect.any(Number),
+    );
+  });
+
+  it('continues to accept and revoke legacy sessions', async () => {
+    const token = jwt.sign({ ...user, jti: 'legacy' }, PORTAL_SECRET, {
+      audience: 'portal',
+      expiresIn: 60,
+    });
+    const request = reqWith({ cydb_session: token });
+    expect((await service.verifySession(request))?.sub).toBe(user.sub);
+    await service.endSession(request, res());
+    expect(blacklist.blacklist).toHaveBeenCalledWith(
+      'legacy',
+      expect.any(Number),
+    );
+  });
+
+  it('limits rotated tokens to the ten-hour absolute session expiry', async () => {
+    jest.useFakeTimers();
+    try {
+      siebel.getContactByBcscId.mockResolvedValue(null);
+      const created = res();
+      await service.createSession(user, created);
+      let refresh = created.cookie.mock.calls[1][1] as string;
+      const deadline = Math.floor(Date.now() / 1000) + 10 * 60 * 60;
+      let latest = created;
+      for (let i = 0; i < 20; i++) {
+        jest.advanceTimersByTime(29 * 60 * 1000);
+        latest = res();
+        expect(
+          await service.refreshSession(
+            reqWith({ cydb_refresh: refresh }),
+            latest,
+          ),
+        ).toBe(true);
+        refresh = latest.cookie.mock.calls[1][1] as string;
+      }
+      const session = latest.cookie.mock.calls[0][1] as string;
+      expect((jwt.decode(session) as jwt.JwtPayload).exp).toBe(deadline);
+      expect((jwt.decode(refresh) as jwt.JwtPayload).exp).toBe(deadline);
+      jest.advanceTimersByTime(20 * 60 * 1000);
+      expect(
+        await service.verifySession(reqWith({ cydb_session: session })),
+      ).toBeNull();
+      expect(
+        await service.refreshSession(reqWith({ cydb_refresh: refresh }), res()),
+      ).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
