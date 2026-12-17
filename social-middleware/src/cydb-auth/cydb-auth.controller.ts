@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get,
   HttpCode,
@@ -11,7 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import { PinoLogger } from 'nestjs-pino';
 import { CydbBcscOAuthService, CydbPkceData } from './cydb-bcsc-oauth.service';
@@ -66,18 +67,37 @@ export class CydbAuthController {
 
   @Get('login')
   @ApiOperation({ summary: 'Portal login (Kong OIDC or direct BCSC OAuth)' })
+  @ApiQuery({
+    name: 'redirect_uri',
+    required: false,
+    description: 'Post-login URL on the configured CYDB frontend origin',
+  })
   async login(@Req() req: Request, @Res() res: Response): Promise<void> {
     const frontendUrl = this.requireFrontendUrl();
+    const requestedRedirect = req.query.redirect_uri;
+    const redirectUri =
+      requestedRedirect === undefined
+        ? undefined
+        : this.validateRedirectUri(requestedRedirect, frontendUrl);
+    if (redirectUri === null) {
+      throw new BadRequestException('Invalid redirect_uri');
+    }
 
     if (this.cydbAuthService.useKongOidc) {
-      await this.completeKongLogin(req, res, frontendUrl, 'not_authenticated');
+      await this.completeKongLogin(
+        req,
+        res,
+        frontendUrl,
+        'not_authenticated',
+        redirectUri,
+      );
       return;
     }
 
     const { url, pkce } = this.bcscOAuthService.buildAuthorization();
     res.cookie(
       CYDB_OAUTH_COOKIE,
-      JSON.stringify(pkce),
+      JSON.stringify({ ...pkce, ...(redirectUri && { redirectUri }) }),
       this.cydbAuthService.cookieOptions('lax', 10 * 60 * 1000),
     );
     res.redirect(url);
@@ -98,7 +118,10 @@ export class CydbAuthController {
       const state =
         typeof req.query.state === 'string' ? req.query.state : null;
       const pkce = this.readPkceCookie(req);
-      res.clearCookie(CYDB_OAUTH_COOKIE, { path: '/' });
+      res.clearCookie(
+        CYDB_OAUTH_COOKIE,
+        this.cydbAuthService.cookieOptions('lax'),
+      );
 
       if (!pkce || !state || state !== pkce.state) {
         this.redirectWithError(res, frontendUrl, 'state_mismatch');
@@ -106,6 +129,14 @@ export class CydbAuthController {
       }
       if (!code) {
         this.redirectWithError(res, frontendUrl, 'no_code');
+        return;
+      }
+      const redirectUri =
+        pkce.redirectUri === undefined
+          ? undefined
+          : this.validateRedirectUri(pkce.redirectUri, frontendUrl);
+      if (pkce.redirectUri !== undefined && !redirectUri) {
+        this.redirectWithError(res, frontendUrl, 'invalid_redirect_uri');
         return;
       }
 
@@ -119,7 +150,7 @@ export class CydbAuthController {
 
       await this.cydbAuthService.createSession(userInfo, res);
       this.cydbAuthService.setIdTokenCookie(res, tokens.id_token);
-      res.redirect(`${frontendUrl}/auth/callback`);
+      res.redirect(redirectUri ?? `${frontendUrl}/auth/callback`);
     } catch (err) {
       this.logger.error({ err }, 'Portal OAuth callback failed');
       this.redirectWithError(res, frontendUrl, 'auth_processing_failed');
@@ -210,6 +241,7 @@ export class CydbAuthController {
     res: Response,
     frontendUrl: string,
     missingHeaderError: string,
+    redirectUri?: string,
   ): Promise<void> {
     if (!req.headers['x-userinfo']) {
       this.redirectWithError(res, frontendUrl, missingHeaderError);
@@ -218,10 +250,32 @@ export class CydbAuthController {
     try {
       const userInfo = this.cydbAuthService.parseKongUserInfoHeader(req);
       await this.cydbAuthService.createSession(userInfo, res);
-      res.redirect(`${frontendUrl}/auth/callback`);
+      res.redirect(redirectUri ?? `${frontendUrl}/auth/callback`);
     } catch (err) {
       this.logger.error({ err }, 'Portal Kong OIDC processing failed');
       this.redirectWithError(res, frontendUrl, 'auth_processing_failed');
+    }
+  }
+
+  private validateRedirectUri(
+    value: unknown,
+    frontendUrl: string,
+  ): string | null {
+    if (typeof value !== 'string' || !value || value !== value.trim()) {
+      return null;
+    }
+    try {
+      const url = new URL(value, `${new URL(frontendUrl).origin}/`);
+      if (
+        url.origin !== new URL(frontendUrl).origin ||
+        url.username ||
+        url.password
+      ) {
+        return null;
+      }
+      return url.href;
+    } catch {
+      return null;
     }
   }
 
@@ -231,13 +285,31 @@ export class CydbAuthController {
     ];
     if (!raw) return null;
     try {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      return typeof parsed.state === 'string' &&
-        typeof parsed.codeVerifier === 'string'
-        ? { state: parsed.state, codeVerifier: parsed.codeVerifier }
-        : null;
+      return this.parsePkceData(JSON.parse(raw) as unknown);
     } catch {
       return null;
     }
+  }
+
+  private parsePkceData(value: unknown): CydbPkceData | null {
+    if (!value || typeof value !== 'object') return null;
+
+    const parsed = value as Record<string, unknown>;
+    if (
+      typeof parsed.state !== 'string' ||
+      typeof parsed.codeVerifier !== 'string' ||
+      (parsed.redirectUri !== undefined &&
+        typeof parsed.redirectUri !== 'string')
+    ) {
+      return null;
+    }
+
+    return {
+      state: parsed.state,
+      codeVerifier: parsed.codeVerifier,
+      ...(parsed.redirectUri !== undefined && {
+        redirectUri: parsed.redirectUri,
+      }),
+    };
   }
 }

@@ -7,6 +7,7 @@ import { PinoLogger } from 'nestjs-pino';
 export interface CydbPkceData {
   state: string;
   codeVerifier: string;
+  redirectUri?: string;
 }
 
 interface BcscTokenResponse {
