@@ -13,6 +13,9 @@ describe('CydbPortalService', () => {
     hasActiveServiceRequestContact: jest.fn(),
     getCasesForPortal: jest.fn(),
     hasActiveCaseContact: jest.fn(),
+    getActiveCaseContactsForPortal: jest.fn(),
+    getActiveServiceRequestContactsForPortal: jest.fn(),
+    hasProgramEligibility: jest.fn(),
   };
   const logger = {
     setContext: jest.fn(),
@@ -177,6 +180,134 @@ describe('CydbPortalService', () => {
       CONTACT,
       'Signer',
     );
+  });
+
+  describe('contacts', () => {
+    const contact = (id: string, extra: Record<string, string> = {}) => ({
+      Id: id,
+      'First Name': `F-${id}`,
+      'Last Name': `L-${id}`,
+      'Date of Birth': '07/11/2006',
+      Age: '20',
+      Relationship: 'Daughter',
+      Role: '',
+      ...extra,
+    });
+
+    beforeEach(() => {
+      siebel.getCasesForPortal.mockResolvedValue([
+        { Id: 'case-1', 'Case Num': '1-100', 'Key Player Id': 'kid-1' },
+      ]);
+      siebel.getServiceRequestsForPortal.mockResolvedValue([
+        { Id: 'sr-1', 'Service Request Number': '1-200' },
+      ]);
+      siebel.getActiveCaseContactsForPortal.mockResolvedValue([
+        contact(CONTACT, { Role: 'Agreement Signatory' }),
+        contact('kid-1'),
+        contact('sib-1'),
+        contact('parent-2', { Role: 'Agreement Signatory' }),
+      ]);
+      siebel.getActiveServiceRequestContactsForPortal.mockResolvedValue([
+        contact('kid-1'),
+        contact('kid-2'),
+      ]);
+      siebel.hasProgramEligibility.mockResolvedValue(true);
+    });
+
+    it('merges contacts across cases and SRs, leaves out the user and keeps other signatories', async () => {
+      const result = await build().getContacts(DID);
+
+      expect(result.map((c) => c.contactId)).toEqual([
+        'kid-1',
+        'sib-1',
+        'parent-2',
+        'kid-2',
+      ]);
+      expect(result[0]).toEqual({
+        contactId: 'kid-1',
+        firstName: 'F-kid-1',
+        lastName: 'L-kid-1',
+        dateOfBirth: '07/11/2006',
+        age: '20',
+        relationship: 'Daughter',
+        role: '',
+        keyPlayer: true,
+        cases: [{ id: 'case-1', caseNum: '1-100' }],
+        serviceRequests: [{ id: 'sr-1', srNum: '1-200' }],
+      });
+      expect(result[1].keyPlayer).toBe(false);
+      expect(siebel.getActiveCaseContactsForPortal).toHaveBeenCalledWith(
+        'case-1',
+      );
+      expect(siebel.hasProgramEligibility).not.toHaveBeenCalled();
+    });
+
+    it('only uses cases and SRs where the user is an active signatory', async () => {
+      siebel.hasActiveCaseContact.mockResolvedValue(false);
+
+      const result = await build().getContacts(DID);
+
+      expect(result.map((c) => c.contactId)).toEqual(['kid-1', 'kid-2']);
+      expect(siebel.getActiveCaseContactsForPortal).not.toHaveBeenCalled();
+    });
+
+    it('still lists contacts from SRs when the case settings are unset', async () => {
+      delete env.CYDB_PORTAL_CASE_TYPE;
+
+      const result = await build().getContacts(DID);
+
+      expect(result.map((c) => c.contactId)).toEqual(['kid-1', 'kid-2']);
+      expect(siebel.getCasesForPortal).not.toHaveBeenCalled();
+    });
+
+    it('returns nothing without querying ICM when neither kind is configured', async () => {
+      delete env.CYDB_PORTAL_ROLE;
+
+      expect(await build().getContacts(DID)).toEqual([]);
+      expect(siebel.getContactByBcscId).not.toHaveBeenCalled();
+    });
+
+    it('returns nothing when no ICM contact matches the user', async () => {
+      siebel.getContactByBcscId.mockResolvedValue(null);
+
+      expect(await build().getContacts(DID)).toEqual([]);
+      expect(siebel.getCasesForPortal).not.toHaveBeenCalled();
+    });
+
+    describe('eligibility filter', () => {
+      it('keeps only contacts with an eligibility in the program when on', async () => {
+        env.CYDB_PORTAL_FILTER_CONTACTS_BY_ELIGIBILITY = 'true';
+        env.CYDB_PORTAL_ELIGIBILITY_PROGRAM_NAME = 'CYDB';
+        siebel.hasProgramEligibility.mockImplementation((id: string) =>
+          Promise.resolve(id === 'kid-1' || id === 'kid-2'),
+        );
+
+        const result = await build().getContacts(DID);
+
+        expect(result.map((c) => c.contactId)).toEqual(['kid-1', 'kid-2']);
+        expect(siebel.hasProgramEligibility).toHaveBeenCalledWith(
+          'sib-1',
+          'CYDB',
+        );
+      });
+
+      it('is off unless explicitly set to true', async () => {
+        env.CYDB_PORTAL_FILTER_CONTACTS_BY_ELIGIBILITY = 'yes';
+        env.CYDB_PORTAL_ELIGIBILITY_PROGRAM_NAME = 'CYDB';
+
+        await build().getContacts(DID);
+
+        expect(siebel.hasProgramEligibility).not.toHaveBeenCalled();
+      });
+
+      it('returns nothing when on without a program name', async () => {
+        env.CYDB_PORTAL_FILTER_CONTACTS_BY_ELIGIBILITY = 'true';
+
+        expect(await build().getContacts(DID)).toEqual([]);
+        expect(siebel.getContactByBcscId).not.toHaveBeenCalled();
+        expect(logger.error).toHaveBeenCalled();
+      });
+    });
   });
 
   describe('cases', () => {

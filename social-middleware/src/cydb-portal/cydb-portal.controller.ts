@@ -84,4 +84,25 @@ export class CydbPortalController {
       throw error;
     }
   }
+
+  @Get('contacts')
+  @ApiOperation({
+    summary:
+      'Contacts (other than the signed-in user) on the cases and service requests where the user is an Agreement Signatory',
+  })
+  async getContacts(@Req() req: CydbAuthenticatedRequest) {
+    try {
+      const contacts = await this.portalService.getContacts(req.cydbUser!.sub);
+      return { contacts };
+    } catch (error) {
+      if (error instanceof SiebelApiError) {
+        this.logger.error(
+          { err: error },
+          'Portal contact lookup failed upstream',
+        );
+        throw toUpstreamException(error);
+      }
+      throw error;
+    }
+  }
 }

@@ -1089,6 +1089,66 @@ describe('SiebelApiService portal SR lookups', () => {
     expect(result).toBe(true);
   });
 
+  it('lists active case contacts with only the fields the portal needs, paging all rows', async () => {
+    httpService.get.mockReturnValue(page([{ Id: 'c-1' }, { Id: 'c-2' }], 2));
+
+    const result = await service.getActiveCaseContactsForPortal(
+      'case/1',
+      new Date(2026, 11, 31),
+    );
+
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/Cases/Case/case%2F1/Contact',
+    );
+    expect(paramsOf(0).SearchSpec).toBe(
+      "([End Date] IS NULL OR [End Date]>='01/01/2027')",
+    );
+    expect(paramsOf(0).fields).toBe(
+      'Id,First Name,Last Name,Date of Birth,Age,Relationship,Role,End Date',
+    );
+    expect(result).toHaveLength(2);
+  });
+
+  it('lists active SR contacts from the SR Contact child, empty on 404', async () => {
+    httpService.get.mockReturnValueOnce(page([{ Id: 'c-1' }], 1));
+    expect(
+      await service.getActiveServiceRequestContactsForPortal('sr/1'),
+    ).toHaveLength(1);
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/ServiceRequest/ServiceRequest/sr%2F1/Contact',
+    );
+
+    const error = new AxiosError('nf');
+    error.response = { status: 404, data: {} } as never;
+    httpService.get.mockReturnValueOnce(throwError(() => error));
+    expect(
+      await service.getActiveServiceRequestContactsForPortal('sr-2'),
+    ).toEqual([]);
+  });
+
+  it('checks program eligibility on the contact ICMCYSNProgramsEligibility child', async () => {
+    httpService.get.mockReturnValueOnce(
+      of({ data: { items: [{ Id: 'e-1' }] } }),
+    );
+    expect(await service.hasProgramEligibility('c/1', 'CYDB')).toBe(true);
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/ICMContact/ICMContact/c%2F1/ICMCYSNProgramsEligibility',
+    );
+    expect(paramsOf(0).SearchSpec).toBe("([Program Name]='CYDB')");
+
+    httpService.get.mockReturnValueOnce(of({ data: {} }));
+    expect(await service.hasProgramEligibility('c-1', 'CYDB')).toBe(false);
+
+    const error = new AxiosError('nf');
+    error.response = { status: 404, data: {} } as never;
+    httpService.get.mockReturnValueOnce(throwError(() => error));
+    expect(await service.hasProgramEligibility('c-1', 'CYDB')).toBe(false);
+
+    await expect(
+      service.hasProgramEligibility('c-1', "x' OR '1'='1"),
+    ).rejects.toThrow('Unsafe value');
+  });
+
   it('refuses values that could break out of the SearchSpec', async () => {
     await expect(
       service.getServiceRequestsForPortal({ ...query, srType: "x' OR '1'='1" }),

@@ -5,7 +5,11 @@ import { CydbSessionGuard } from '../../cydb-auth/cydb-session.guard';
 import { CydbPortalController } from '../cydb-portal.controller';
 
 describe('CydbPortalController', () => {
-  const portalService = { getServiceRequests: jest.fn(), getCases: jest.fn() };
+  const portalService = {
+    getServiceRequests: jest.fn(),
+    getCases: jest.fn(),
+    getContacts: jest.fn(),
+  };
   const logger = { setContext: jest.fn(), error: jest.fn() };
   const controller = new CydbPortalController(
     portalService as never,
@@ -60,6 +64,20 @@ describe('CydbPortalController', () => {
       .catch((e: unknown) => e);
 
     expect((error as HttpException).getStatus()).toBe(502);
+  });
+
+  it('returns contacts for the session BCSC ID and passes ICM errors through', async () => {
+    portalService.getContacts.mockResolvedValue([{ contactId: 'c-1' }]);
+    expect(await controller.getContacts(req)).toEqual({
+      contacts: [{ contactId: 'c-1' }],
+    });
+    expect(portalService.getContacts).toHaveBeenCalledWith('did-1');
+
+    portalService.getContacts.mockRejectedValue(
+      new SiebelApiError('boom', 403),
+    );
+    const error = await controller.getContacts(req).catch((e: unknown) => e);
+    expect((error as HttpException).getStatus()).toBe(403);
   });
 
   it('returns cases for the session BCSC ID and passes ICM errors through', async () => {

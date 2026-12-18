@@ -11,6 +11,8 @@ export interface CydbPortalConfig {
   requirePortalAccess: boolean;
   portalAccessField: string;
   portalAccessValue: string;
+  filterContactsByEligibility: boolean;
+  eligibilityProgramName: string;
   concurrency: number;
 }
 
@@ -43,6 +45,13 @@ export function loadCydbPortalConfig(
       'false',
     portalAccessField: get('CYDB_PORTAL_ACCESS_FIELD', ''),
     portalAccessValue: get('CYDB_PORTAL_ACCESS_VALUE', ''),
+    // Only an explicit "true" turns the filter on
+    filterContactsByEligibility:
+      get(
+        'CYDB_PORTAL_FILTER_CONTACTS_BY_ELIGIBILITY',
+        'false',
+      ).toLowerCase() === 'true',
+    eligibilityProgramName: get('CYDB_PORTAL_ELIGIBILITY_PROGRAM_NAME', ''),
     concurrency:
       Number.isInteger(concurrency) && concurrency > 0 ? concurrency : 5,
   };

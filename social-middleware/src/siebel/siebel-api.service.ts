@@ -71,6 +71,7 @@ export interface SiebelResourceCase {
 export interface SiebelCaseContact {
   Id?: string;
   Relationship?: string;
+  Role?: string;
   'First Name'?: string;
   'Last Name'?: string;
   'End Date'?: string;
@@ -108,6 +109,14 @@ export function quoteSearchSpecValue(value: string): string {
     throw new Error('Unsafe value for Siebel SearchSpec');
   }
   return `'${value}'`;
+}
+
+/** SearchSpec clause for links with no end date or one after today */
+function activeEndDateClause(now: Date): string {
+  const tomorrow = formatDateForSiebel(
+    new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1),
+  );
+  return `([End Date] IS NULL OR [End Date]>=${quoteSearchSpecValue(tomorrow)})`;
 }
 
 function toArray<T>(items: T | T[] | undefined): T[] {
@@ -362,7 +371,15 @@ export class SiebelApiService {
       PageSize: PORTAL_SR_PAGE_SIZE,
     };
 
-    const results: SiebelSRResponse[] = [];
+    return this.getAllPages<SiebelSRResponse>(endpoint, baseParams);
+  }
+
+  /** Pages through every row of a list endpoint; a 404 yields what was read so far */
+  private async getAllPages<T extends { Id?: unknown }>(
+    endpoint: string,
+    baseParams: Record<string, unknown>,
+  ): Promise<T[]> {
+    const results: T[] = [];
     let offset = 0;
     let total: number | undefined;
 
@@ -370,7 +387,7 @@ export class SiebelApiService {
       // Ends on an empty page, the reported total, or a short page
       for (let page = 0; ; page++) {
         const { data, headers } = await this.getWithHeaders<{
-          items?: SiebelSRResponse | SiebelSRResponse[];
+          items?: T | T[];
           Id?: string;
           [key: string]: unknown;
         }>(endpoint, {
@@ -393,7 +410,7 @@ export class SiebelApiService {
         const items = data.items
           ? toArray(data.items)
           : data.Id
-            ? [data as SiebelSRResponse]
+            ? [data as T]
             : [];
         results.push(...items);
         offset += items.length;
@@ -456,12 +473,8 @@ export class SiebelApiService {
     role: string,
     now: Date,
   ): Promise<boolean> {
-    // End Date must be after today, i.e. on or after tomorrow's date
-    const tomorrow = formatDateForSiebel(
-      new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1),
-    );
     const params = {
-      SearchSpec: `([Id]=${quoteSearchSpecValue(contactId)} AND [Role]=${quoteSearchSpecValue(role)} AND ([End Date] IS NULL OR [End Date]>=${quoteSearchSpecValue(tomorrow)}))`,
+      SearchSpec: `([Id]=${quoteSearchSpecValue(contactId)} AND [Role]=${quoteSearchSpecValue(role)} AND ${activeEndDateClause(now)})`,
       fields: 'Id',
       ViewMode: 'Organization',
       ChildLinks: 'None',
@@ -472,6 +485,71 @@ export class SiebelApiService {
         items?: SiebelCaseContact | SiebelCaseContact[];
         Id?: string;
         [key: string]: unknown;
+      }>(endpoint, params);
+
+      return toArray(result.items).length > 0 || !!result.Id;
+    } catch (error) {
+      if (error instanceof SiebelApiError && error.status === 404) {
+        return false;
+      }
+      throw error;
+    }
+  }
+
+  /** Contacts on a case whose link has no end date or one after today */
+  async getActiveCaseContactsForPortal(
+    caseId: string,
+    now: Date = new Date(),
+  ): Promise<SiebelCaseContact[]> {
+    return this.getActiveContactsForPortal(
+      `/Cases/Case/${encodeURIComponent(caseId)}/Contact`,
+      now,
+    );
+  }
+
+  /** Same as getActiveCaseContactsForPortal, on a service request */
+  async getActiveServiceRequestContactsForPortal(
+    serviceRequestId: string,
+    now: Date = new Date(),
+  ): Promise<SiebelCaseContact[]> {
+    return this.getActiveContactsForPortal(
+      `/ServiceRequest/ServiceRequest/${encodeURIComponent(serviceRequestId)}/Contact`,
+      now,
+    );
+  }
+
+  private async getActiveContactsForPortal(
+    endpoint: string,
+    now: Date,
+  ): Promise<SiebelCaseContact[]> {
+    return this.getAllPages<SiebelCaseContact>(endpoint, {
+      SearchSpec: activeEndDateClause(now),
+      fields:
+        'Id,First Name,Last Name,Date of Birth,Age,Relationship,Role,End Date',
+      ViewMode: 'Organization',
+      ChildLinks: 'None',
+      PageSize: PORTAL_SR_PAGE_SIZE,
+    });
+  }
+
+  /** True when the contact has at least one eligibility in the given program */
+  async hasProgramEligibility(
+    contactId: string,
+    programName: string,
+  ): Promise<boolean> {
+    const endpoint = `/ICMContact/ICMContact/${encodeURIComponent(contactId)}/ICMCYSNProgramsEligibility`;
+    const params = {
+      SearchSpec: `([Program Name]=${quoteSearchSpecValue(programName)})`,
+      fields: 'Id',
+      ViewMode: 'Organization',
+      ChildLinks: 'None',
+      PageSize: 1,
+    };
+
+    try {
+      const result = await this.get<{
+        items?: { Id?: string } | { Id?: string }[];
+        Id?: string;
       }>(endpoint, params);
 
       return toArray(result.items).length > 0 || !!result.Id;
