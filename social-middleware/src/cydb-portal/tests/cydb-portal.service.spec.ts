@@ -331,6 +331,15 @@ describe('CydbPortalService', () => {
 
   describe('agreements', () => {
     const CHILD = 'kid-1';
+    const agreement = (id: string, status: string, signatory: string) => ({
+      Id: id,
+      'Agreement Status': status,
+      'Agreement Signatory Contact Id': signatory,
+    });
+    const attachment = (id: string, status = 'Complete') => ({
+      Id: id,
+      Status: status,
+    });
 
     beforeEach(() => {
       siebel.getCasesForPortal.mockResolvedValue([{ Id: 'case-1' }]);
@@ -339,21 +348,44 @@ describe('CydbPortalService', () => {
       siebel.hasActiveServiceRequestContactLink.mockResolvedValue(false);
       siebel.getEligibilityIdsForPortal.mockResolvedValue(['e-1', 'e-2']);
       siebel.getAgreementsForPortal.mockImplementation(
-        ({ eligibilityId }: { eligibilityId: string }) =>
+        (query: {
+          eligibilityId: string;
+          statusValue: string;
+          signatoryContactId: string;
+        }) =>
           Promise.resolve(
-            eligibilityId === 'e-1' ? [{ Id: 'a-1' }, { Id: 'a-2' }] : [],
+            query.eligibilityId === 'e-1'
+              ? ['a-1', 'a-2'].map((id) =>
+                  agreement(id, query.statusValue, query.signatoryContactId),
+                )
+              : [],
           ),
       );
       siebel.getAgreementAttachments.mockImplementation(
         (_c: string, _e: string, agreementId: string) =>
-          Promise.resolve([{ Id: `att-${agreementId}` }]),
+          Promise.resolve([attachment(`att-${agreementId}`)]),
       );
     });
 
     it('returns the in-progress agreements the user signs, without attachments', async () => {
       const result = await build().getAgreements(DID, CHILD);
 
-      expect(result).toEqual([{ Id: 'a-1' }, { Id: 'a-2' }]);
+      expect(result).toEqual([
+        agreement('a-1', 'In-Progress', CONTACT),
+        agreement('a-2', 'In-Progress', CONTACT),
+      ]);
+
+      // ICM ignoring the status and signatory filters must not leak rows
+      siebel.getAgreementsForPortal
+        .mockResolvedValueOnce([
+          agreement('ok', 'In-Progress', CONTACT),
+          agreement('other-status', 'Complete', CONTACT),
+          agreement('other-signatory', 'In-Progress', 'someone-else'),
+          { Id: 'no-fields' },
+        ])
+        .mockResolvedValue([]);
+      const filtered = await build().getAgreements(DID, CHILD);
+      expect(filtered.map((a) => a.Id)).toEqual(['ok']);
       expect(siebel.hasActiveCaseContactLink).toHaveBeenCalledWith(
         'case-1',
         CHILD,
@@ -442,11 +474,11 @@ describe('CydbPortalService', () => {
         expect(result).toEqual([
           {
             agreementId: 'a-1',
-            ICMCYDBAgreementsAttachments: [{ Id: 'att-a-1' }],
+            ICMCYDBAgreementsAttachments: [attachment('att-a-1')],
           },
           {
             agreementId: 'a-2',
-            ICMCYDBAgreementsAttachments: [{ Id: 'att-a-2' }],
+            ICMCYDBAgreementsAttachments: [attachment('att-a-2')],
           },
         ]);
         expect(siebel.getAgreementsForPortal).toHaveBeenCalledWith(
@@ -467,13 +499,42 @@ describe('CydbPortalService', () => {
       it('leaves out agreements that have no complete attachment', async () => {
         siebel.getAgreementAttachments.mockImplementation(
           (_c: string, _e: string, agreementId: string) =>
-            Promise.resolve(agreementId === 'a-1' ? [{ Id: 'att-a-1' }] : []),
+            Promise.resolve(
+              agreementId === 'a-1' ? [attachment('att-a-1')] : [],
+            ),
         );
 
         expect(await build().getAgreementAttachments(DID, CHILD)).toEqual([
           {
             agreementId: 'a-1',
-            ICMCYDBAgreementsAttachments: [{ Id: 'att-a-1' }],
+            ICMCYDBAgreementsAttachments: [attachment('att-a-1')],
+          },
+        ]);
+      });
+
+      it('re-checks the statuses in code when ICM ignores the filters', async () => {
+        siebel.getAgreementsForPortal.mockImplementation(
+          ({ eligibilityId }: { eligibilityId: string }) =>
+            Promise.resolve(
+              eligibilityId === 'e-1'
+                ? [
+                    agreement('a-1', 'Complete', CONTACT),
+                    agreement('a-2', 'In-Progress', CONTACT),
+                    agreement('a-3', 'Complete', 'someone-else'),
+                  ]
+                : [],
+            ),
+        );
+        siebel.getAgreementAttachments.mockResolvedValue([
+          attachment('att-ok'),
+          attachment('att-draft', 'In Progress'),
+          { Id: 'att-no-status' },
+        ]);
+
+        expect(await build().getAgreementAttachments(DID, CHILD)).toEqual([
+          {
+            agreementId: 'a-1',
+            ICMCYDBAgreementsAttachments: [attachment('att-ok')],
           },
         ]);
       });
@@ -524,7 +585,9 @@ describe('CydbPortalService', () => {
         build().getAgreementAttachmentFile(DID, CHILD, 'a-1', attachmentId);
 
       beforeEach(() => {
-        siebel.getAgreementAttachments.mockResolvedValue([{ Id: 'att-a-1' }]);
+        siebel.getAgreementAttachments.mockResolvedValue([
+          attachment('att-a-1'),
+        ]);
         siebel.getAttachmentWithContent.mockResolvedValue({
           Id: 'att-a-1',
           'Contact Agreement Id': 'a-1',
@@ -576,6 +639,15 @@ describe('CydbPortalService', () => {
         await expect(download('att-other')).rejects.toBeInstanceOf(
           NotFoundException,
         );
+        expect(siebel.getAttachmentWithContent).not.toHaveBeenCalled();
+      });
+
+      it('is a 404 when ICM returns the attachment despite a different status', async () => {
+        siebel.getAgreementAttachments.mockResolvedValue([
+          attachment('att-a-1', 'In Progress'),
+        ]);
+
+        await expect(download()).rejects.toBeInstanceOf(NotFoundException);
         expect(siebel.getAttachmentWithContent).not.toHaveBeenCalled();
       });
 

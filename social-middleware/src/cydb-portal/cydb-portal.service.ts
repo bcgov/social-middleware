@@ -270,14 +270,10 @@ export class CydbPortalService {
     const attachments = await this.mapInBatches(
       agreements,
       ({ agreement, eligibilityId }) =>
-        this.siebelApiService.getAgreementAttachments(
+        this.fetchCompleteAttachments(
           contactId,
           eligibilityId,
           String(agreement.Id),
-          {
-            statusField: this.config.attachmentStatusField,
-            statusValue: this.config.attachmentStatusValue,
-          },
         ),
     );
 
@@ -325,15 +321,11 @@ export class CydbPortalService {
       throw new NotFoundException('Attachment not found');
     }
 
-    const children = await this.siebelApiService.getAgreementAttachments(
+    const children = await this.fetchCompleteAttachments(
       contactId,
       found.eligibilityId,
       agreementId,
-      {
-        attachmentId,
-        statusField: this.config.attachmentStatusField,
-        statusValue: this.config.attachmentStatusValue,
-      },
+      attachmentId,
     );
     if (!children.some((child) => child.Id === attachmentId)) {
       throw new NotFoundException('Attachment not found');
@@ -405,6 +397,34 @@ export class CydbPortalService {
     throw new ForbiddenException();
   }
 
+  /**
+   * Attachments of an agreement in the configured status. The status is
+   * checked here as well as in the SearchSpec, so a filter ICM does not
+   * apply cannot expose another attachment.
+   */
+  private async fetchCompleteAttachments(
+    contactId: string,
+    eligibilityId: string,
+    agreementId: string,
+    attachmentId?: string,
+  ): Promise<Record<string, unknown>[]> {
+    const { attachmentStatusField, attachmentStatusValue } = this.config;
+    const attachments = await this.siebelApiService.getAgreementAttachments(
+      contactId,
+      eligibilityId,
+      agreementId,
+      {
+        ...(attachmentId !== undefined && { attachmentId }),
+        statusField: attachmentStatusField,
+        statusValue: attachmentStatusValue,
+      },
+    );
+    return attachments.filter(
+      (attachment) =>
+        attachment[attachmentStatusField] === attachmentStatusValue,
+    );
+  }
+
   private async fetchAgreements(
     userContactId: string,
     contactId: string,
@@ -426,7 +446,13 @@ export class CydbPortalService {
     );
     return perEligibility.flatMap((agreements, index) =>
       agreements
-        .filter((agreement) => typeof agreement.Id === 'string' && agreement.Id)
+        .filter(
+          (agreement) =>
+            typeof agreement.Id === 'string' &&
+            agreement.Id &&
+            agreement[this.config.agreementStatusField] === statusValue &&
+            agreement[this.config.agreementSignatoryField] === userContactId,
+        )
         .map((agreement) => ({
           agreement,
           eligibilityId: eligibilityIds[index],
