@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import {
   BadGatewayException,
   BadRequestException,
@@ -9,6 +10,24 @@ import { CydbPortalService } from '../cydb-portal.service';
 
 const DID = 'did-1';
 const CONTACT = 'c-1';
+
+/** In-memory stand-in for CydbPortalCacheService with the same caching rules */
+class FakeCache {
+  readonly store = new Map<string, unknown>();
+  key = (kind: string, ...parts: string[]) => ['k', kind, ...parts].join(':');
+  hash = (value: string) => createHash('sha256').update(value).digest('hex');
+  remember = async <T>(
+    key: string,
+    load: () => Promise<T>,
+    shouldCache: (value: T) => boolean = (value) =>
+      value !== undefined && value !== null,
+  ): Promise<T> => {
+    if (this.store.has(key)) return this.store.get(key) as T;
+    const value = await load();
+    if (shouldCache(value)) this.store.set(key, value);
+    return value;
+  };
+}
 
 describe('CydbPortalService', () => {
   const env: Record<string, string> = {};
@@ -36,11 +55,13 @@ describe('CydbPortalService', () => {
     error: jest.fn(),
   };
 
-  const build = () =>
+  // A fresh cache per service, so tests that build several stay independent
+  const build = (cache = new FakeCache()) =>
     new CydbPortalService(
       configService as never,
       siebel as never,
       logger as never,
+      cache as never,
     );
 
   beforeEach(() => {
@@ -675,6 +696,171 @@ describe('CydbPortalService', () => {
 
         await expect(download()).rejects.toBeInstanceOf(ForbiddenException);
       });
+    });
+  });
+
+  describe('caching', () => {
+    const CHILD = 'kid-1';
+
+    beforeEach(() => {
+      siebel.getCasesForPortal.mockResolvedValue([
+        {
+          Id: 'case-1',
+          'Case Num': '1-100',
+          'Key Player Id': CHILD,
+          'Key Player Last Name': 'sensitive',
+          'Key Player Birth Date': '07/11/2006',
+        },
+      ]);
+      siebel.getServiceRequestsForPortal.mockResolvedValue([
+        { Id: 'sr-1', 'Service Request Number': '1-200', 'Last Name': 'x' },
+      ]);
+      siebel.hasActiveCaseContactLink.mockResolvedValue(true);
+      siebel.getEligibilityIdsForPortal.mockResolvedValue(['e-1']);
+      siebel.getAgreementsForPortal.mockResolvedValue([
+        {
+          Id: 'a-1',
+          'Agreement Status': 'Complete',
+          'Agreement Signatory Contact Id': CONTACT,
+          'Agreement Signatory': 'Test, Test',
+          'Total Agreement Amount': '6000',
+        },
+      ]);
+      siebel.getAgreementAttachments.mockResolvedValue([
+        { Id: 'att-1', Status: 'Complete' },
+      ]);
+    });
+
+    it('does not repeat the contact, case, access or agreement lookups on a second call', async () => {
+      const service = build();
+
+      const first = await service.getAgreementAttachments(DID, CHILD);
+      const second = await service.getAgreementAttachments(DID, CHILD);
+
+      expect(second).toEqual(first);
+      expect(siebel.getContactByBcscId).toHaveBeenCalledTimes(1);
+      expect(siebel.getCasesForPortal).toHaveBeenCalledTimes(1);
+      expect(siebel.hasActiveCaseContactLink).toHaveBeenCalledTimes(1);
+      expect(siebel.getEligibilityIdsForPortal).toHaveBeenCalledTimes(1);
+      expect(siebel.getAgreementsForPortal).toHaveBeenCalledTimes(1);
+      // Attachments themselves are never cached
+      expect(siebel.getAgreementAttachments).toHaveBeenCalledTimes(2);
+    });
+
+    it('shares the cached access between the agreements and the attachment endpoints', async () => {
+      const service = build();
+      siebel.getAgreementsForPortal.mockImplementation(
+        (query: { statusValue: string }) =>
+          Promise.resolve([
+            {
+              Id: 'a-1',
+              'Agreement Status': query.statusValue,
+              'Agreement Signatory Contact Id': CONTACT,
+            },
+          ]),
+      );
+
+      await service.getAgreements(DID, CHILD);
+      await service.getAgreementAttachments(DID, CHILD);
+
+      expect(siebel.getContactByBcscId).toHaveBeenCalledTimes(1);
+      expect(siebel.hasActiveCaseContactLink).toHaveBeenCalledTimes(1);
+      // In-progress agreements are returned to the portal, so never cached
+      await service.getAgreements(DID, CHILD);
+      expect(siebel.getAgreementsForPortal).toHaveBeenCalledTimes(3);
+    });
+
+    it('stores only ids and numbers, never records or the BCSC ID', async () => {
+      const cache = new FakeCache();
+      await build(cache).getAgreementAttachments(DID, CHILD);
+
+      expect(Object.fromEntries(cache.store)).toEqual({
+        [`k:contact:${new FakeCache().hash(DID)}`]: CONTACT,
+        [`k:cases:${CONTACT}`]: [
+          { id: 'case-1', num: '1-100', keyPlayerId: CHILD },
+        ],
+        [`k:access:${CONTACT}:${CHILD}`]: true,
+        [`k:agreements-complete:${CONTACT}:${CHILD}`]: [
+          { id: 'a-1', eligibilityId: 'e-1' },
+        ],
+      });
+      expect(JSON.stringify([...cache.store])).not.toContain(DID);
+    });
+
+    it('stores only ids and numbers for service requests too', async () => {
+      const cache = new FakeCache();
+      siebel.getCasesForPortal.mockResolvedValue([]);
+      siebel.hasActiveServiceRequestContactLink.mockResolvedValue(true);
+
+      await build(cache).getAgreements(DID, CHILD);
+
+      expect(cache.store.get(`k:srs:${CONTACT}`)).toEqual([
+        { id: 'sr-1', num: '1-200', keyPlayerId: '' },
+      ]);
+    });
+
+    it('does not cache a missing contact, so a new one is seen immediately', async () => {
+      const service = build();
+      siebel.getContactByBcscId.mockResolvedValueOnce(null);
+
+      await expect(
+        service.getAgreementAttachments(DID, CHILD),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(await service.getAgreementAttachments(DID, CHILD)).toHaveLength(1);
+      expect(siebel.getContactByBcscId).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not cache a denial', async () => {
+      const service = build();
+      siebel.hasActiveCaseContactLink.mockResolvedValueOnce(false);
+      siebel.hasActiveServiceRequestContactLink.mockResolvedValue(false);
+
+      await expect(
+        service.getAgreementAttachments(DID, CHILD),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(await service.getAgreementAttachments(DID, CHILD)).toHaveLength(1);
+    });
+
+    it('does not cache empty results', async () => {
+      const service = build();
+      siebel.getCasesForPortal.mockResolvedValueOnce([]);
+      siebel.getServiceRequestsForPortal.mockResolvedValueOnce([]);
+
+      await expect(
+        service.getAgreementAttachments(DID, CHILD),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(await service.getAgreementAttachments(DID, CHILD)).toHaveLength(1);
+      expect(siebel.getCasesForPortal).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps users apart', async () => {
+      const cache = new FakeCache();
+      const service = build(cache);
+      siebel.getContactByBcscId
+        .mockResolvedValueOnce({ Id: CONTACT })
+        .mockResolvedValueOnce({ Id: 'c-2' });
+      siebel.getAgreementsForPortal.mockImplementation(
+        (query: { signatoryContactId: string }) =>
+          Promise.resolve([
+            {
+              Id: `a-${query.signatoryContactId}`,
+              'Agreement Status': 'Complete',
+              'Agreement Signatory Contact Id': query.signatoryContactId,
+            },
+          ]),
+      );
+
+      const one = await service.getAgreementAttachments(DID, CHILD);
+      const two = await service.getAgreementAttachments('did-2', CHILD);
+
+      expect(one[0].agreementId).toBe('a-c-1');
+      expect(two[0].agreementId).toBe('a-c-2');
+      expect([...cache.store.keys()]).toEqual(
+        expect.arrayContaining([
+          `k:access:${CONTACT}:${CHILD}`,
+          `k:access:c-2:${CHILD}`,
+        ]),
+      );
     });
   });
 

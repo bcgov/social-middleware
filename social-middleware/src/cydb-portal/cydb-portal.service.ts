@@ -15,6 +15,7 @@ import {
   SiebelCaseContact,
   SiebelSRResponse,
 } from '../siebel/siebel-api.service';
+import { CydbPortalCacheService, nonEmpty } from './cydb-portal-cache.service';
 import { CydbPortalConfig, loadCydbPortalConfig } from './cydb-portal.config';
 
 export interface PortalContact {
@@ -42,6 +43,18 @@ export interface PortalAttachmentFile {
   content: Buffer;
 }
 
+/** The few fields of an eligible case or SR that the portal flows use */
+interface RecordRef {
+  id: string;
+  num: string;
+  keyPlayerId: string;
+}
+
+interface AgreementRef {
+  id: string;
+  eligibilityId: string;
+}
+
 const asText = (value: unknown): string =>
   typeof value === 'string' ? value : '';
 
@@ -67,6 +80,7 @@ export class CydbPortalService {
     configService: ConfigService,
     private readonly siebelApiService: SiebelApiService,
     private readonly logger: PinoLogger,
+    private readonly cache: CydbPortalCacheService,
   ) {
     this.logger.setContext(CydbPortalService.name);
     this.config = loadCydbPortalConfig(configService);
@@ -129,12 +143,8 @@ export class CydbPortalService {
     }
 
     const [cases, serviceRequests] = await Promise.all([
-      caseMissing.length > 0
-        ? Promise.resolve([])
-        : this.fetchCases(userContactId),
-      srMissing.length > 0
-        ? Promise.resolve([])
-        : this.fetchServiceRequests(userContactId),
+      this.eligibleCaseRefs(userContactId),
+      this.eligibleServiceRequestRefs(userContactId),
     ]);
 
     const contacts = new Map<string, PortalContact>();
@@ -166,32 +176,24 @@ export class CydbPortalService {
     };
 
     const caseContacts = await this.mapInBatches(cases, (record) =>
-      this.siebelApiService.getActiveCaseContactsForPortal(String(record.Id)),
+      this.siebelApiService.getActiveCaseContactsForPortal(record.id),
     );
     cases.forEach((record, index) => {
-      const link = {
-        id: String(record.Id),
-        caseNum: asText(record['Case Num']),
-      };
+      const link = { id: record.id, caseNum: record.num };
       for (const row of caseContacts[index]) {
         add(
           row,
           (contact) => contact.cases.push(link),
-          !!row.Id && row.Id === record['Key Player Id'],
+          !!row.Id && row.Id === record.keyPlayerId,
         );
       }
     });
 
     const srContacts = await this.mapInBatches(serviceRequests, (record) =>
-      this.siebelApiService.getActiveServiceRequestContactsForPortal(
-        String(record.Id),
-      ),
+      this.siebelApiService.getActiveServiceRequestContactsForPortal(record.id),
     );
     serviceRequests.forEach((record, index) => {
-      const link = {
-        id: String(record.Id),
-        srNum: asText(record['Service Request Number']),
-      };
+      const link = { id: record.id, srNum: record.num };
       for (const row of srContacts[index]) {
         add(row, (contact) => contact.serviceRequests.push(link), false);
       }
@@ -262,24 +264,21 @@ export class CydbPortalService {
     }
 
     const userContactId = await this.verifyContactAccess(bcscId, contactId);
-    const agreements = await this.fetchAgreements(
+    const agreements = await this.completeAgreementRefs(
       userContactId,
       contactId,
-      this.config.agreementCompleteStatusValue,
     );
-    const attachments = await this.mapInBatches(
-      agreements,
-      ({ agreement, eligibilityId }) =>
-        this.fetchCompleteAttachments(
-          contactId,
-          eligibilityId,
-          String(agreement.Id),
-        ),
+    const attachments = await this.mapInBatches(agreements, (agreement) =>
+      this.fetchCompleteAttachments(
+        contactId,
+        agreement.eligibilityId,
+        agreement.id,
+      ),
     );
 
     const results = agreements
-      .map(({ agreement }, index) => ({
-        agreementId: String(agreement.Id),
+      .map((agreement, index) => ({
+        agreementId: agreement.id,
         ICMCYDBAgreementsAttachments: attachments[index],
       }))
       .filter((group) => group.ICMCYDBAgreementsAttachments.length > 0);
@@ -309,14 +308,11 @@ export class CydbPortalService {
     }
 
     const userContactId = await this.verifyContactAccess(bcscId, contactId);
-    const agreements = await this.fetchAgreements(
+    const agreements = await this.completeAgreementRefs(
       userContactId,
       contactId,
-      this.config.agreementCompleteStatusValue,
     );
-    const found = agreements.find(
-      ({ agreement }) => agreement.Id === agreementId,
-    );
+    const found = agreements.find((agreement) => agreement.id === agreementId);
     if (!found) {
       throw new NotFoundException('Attachment not found');
     }
@@ -359,6 +355,7 @@ export class CydbPortalService {
   /**
    * Returns the user's ICM contact id when the target contact is actively on
    * one of the user's eligible cases or, failing that, SRs; otherwise 403.
+   * Only a granted access is cached.
    */
   private async verifyContactAccess(
     bcscId: string,
@@ -369,32 +366,87 @@ export class CydbPortalService {
       throw new ForbiddenException();
     }
 
-    if (this.missingSettings('case').length === 0) {
-      const cases = await this.fetchCases(userContactId);
-      const flags = await this.mapInBatches(cases, (record) =>
-        this.siebelApiService.hasActiveCaseContactLink(
-          String(record.Id),
-          contactId,
-        ),
-      );
-      if (flags.some(Boolean)) return userContactId;
-    }
+    await this.cache.remember(
+      this.cache.key('access', userContactId, contactId),
+      async () => {
+        const cases = await this.eligibleCaseRefs(userContactId);
+        const caseFlags = await this.mapInBatches(cases, (record) =>
+          this.siebelApiService.hasActiveCaseContactLink(record.id, contactId),
+        );
+        if (caseFlags.some(Boolean)) return true;
 
-    if (this.missingSettings('sr').length === 0) {
-      const serviceRequests = await this.fetchServiceRequests(userContactId);
-      const flags = await this.mapInBatches(serviceRequests, (record) =>
-        this.siebelApiService.hasActiveServiceRequestContactLink(
-          String(record.Id),
-          contactId,
-        ),
-      );
-      if (flags.some(Boolean)) return userContactId;
-    }
+        const serviceRequests =
+          await this.eligibleServiceRequestRefs(userContactId);
+        const srFlags = await this.mapInBatches(serviceRequests, (record) =>
+          this.siebelApiService.hasActiveServiceRequestContactLink(
+            record.id,
+            contactId,
+          ),
+        );
+        if (srFlags.some(Boolean)) return true;
 
-    this.logger.warn(
-      'Portal agreement lookup: contact not on an eligible record',
+        this.logger.warn(
+          'Portal agreement lookup: contact not on an eligible record',
+        );
+        throw new ForbiddenException();
+      },
     );
-    throw new ForbiddenException();
+    return userContactId;
+  }
+
+  private async eligibleCaseRefs(userContactId: string): Promise<RecordRef[]> {
+    if (this.missingSettings('case').length > 0) {
+      return [];
+    }
+    return this.cache.remember(
+      this.cache.key('cases', userContactId),
+      async () =>
+        (await this.fetchCases(userContactId)).map((record) => ({
+          id: String(record.Id),
+          num: asText(record['Case Num']),
+          keyPlayerId: asText(record['Key Player Id']),
+        })),
+      nonEmpty,
+    );
+  }
+
+  private async eligibleServiceRequestRefs(
+    userContactId: string,
+  ): Promise<RecordRef[]> {
+    if (this.missingSettings('sr').length > 0) {
+      return [];
+    }
+    return this.cache.remember(
+      this.cache.key('srs', userContactId),
+      async () =>
+        (await this.fetchServiceRequests(userContactId)).map((record) => ({
+          id: String(record.Id),
+          num: asText(record['Service Request Number']),
+          keyPlayerId: '',
+        })),
+      nonEmpty,
+    );
+  }
+
+  private async completeAgreementRefs(
+    userContactId: string,
+    contactId: string,
+  ): Promise<AgreementRef[]> {
+    return this.cache.remember(
+      this.cache.key('agreements-complete', userContactId, contactId),
+      async () =>
+        (
+          await this.fetchAgreements(
+            userContactId,
+            contactId,
+            this.config.agreementCompleteStatusValue,
+          )
+        ).map(({ agreement, eligibilityId }) => ({
+          id: String(agreement.Id),
+          eligibilityId,
+        })),
+      nonEmpty,
+    );
   }
 
   /**
@@ -518,7 +570,12 @@ export class CydbPortalService {
       return undefined;
     }
 
-    const contactId = await this.findContactId(bcscId);
+    // The key holds a hash, never the BCSC ID; only a found contact is cached
+    const contactId = await this.cache.remember(
+      this.cache.key('contact', this.cache.hash(bcscId)),
+      () => this.findContactId(bcscId),
+      (value) => !!value,
+    );
     if (!contactId) {
       this.logger.info('Portal lookup: no eligible ICM contact for BCSC ID');
     }

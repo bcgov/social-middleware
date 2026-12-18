@@ -20,6 +20,7 @@ export interface CydbPortalConfig {
   filterContactsByEligibility: boolean;
   eligibilityProgramName: string;
   concurrency: number;
+  cacheTtlMs: number;
 }
 
 function list(raw: string): string[] {
@@ -36,6 +37,7 @@ export function loadCydbPortalConfig(
     configService.get<string>(key)?.trim() || fallback;
 
   const concurrency = Number(get('CYDB_PORTAL_CONCURRENCY', '5'));
+  const cacheTtlMs = Number(get('CYDB_PORTAL_CACHE_TTL_MS', '300000'));
 
   return {
     srType: get('CYDB_PORTAL_SR_TYPE', ''),
@@ -69,5 +71,8 @@ export function loadCydbPortalConfig(
     eligibilityProgramName: get('CYDB_PORTAL_ELIGIBILITY_PROGRAM_NAME', ''),
     concurrency:
       Number.isInteger(concurrency) && concurrency > 0 ? concurrency : 5,
+    // 0 turns the cache off; anything invalid falls back to 5 minutes
+    cacheTtlMs:
+      Number.isInteger(cacheTtlMs) && cacheTtlMs >= 0 ? cacheTtlMs : 300000,
   };
 }
