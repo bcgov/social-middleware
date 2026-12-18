@@ -624,20 +624,32 @@ export class SiebelApiService {
 
   /**
    * Attachment records under an agreement (metadata only, no file content),
-   * optionally just the one with the given Id.
+   * optionally restricted to one Id and/or to a status.
    */
   async getAgreementAttachments(
     contactId: string,
     eligibilityId: string,
     agreementId: string,
-    attachmentId?: string,
+    filter: {
+      attachmentId?: string;
+      statusField?: string;
+      statusValue?: string;
+    } = {},
   ): Promise<Record<string, unknown>[]> {
+    const clauses: string[] = [];
+    if (filter.attachmentId !== undefined) {
+      clauses.push(`[Id]=${quoteSearchSpecValue(filter.attachmentId)}`);
+    }
+    if (filter.statusField !== undefined && filter.statusValue !== undefined) {
+      clauses.push(
+        `${quoteSearchSpecField(filter.statusField)}=${quoteSearchSpecValue(filter.statusValue)}`,
+      );
+    }
+
     return this.getAllPages<Record<string, unknown>>(
       `${this.agreementsEndpoint(contactId, eligibilityId)}/${encodeURIComponent(agreementId)}/ICMCYDBAgreementsAttachments`,
       {
-        ...(attachmentId !== undefined && {
-          SearchSpec: `([Id]=${quoteSearchSpecValue(attachmentId)})`,
-        }),
+        ...(clauses.length > 0 && { SearchSpec: `(${clauses.join(' AND ')})` }),
         ViewMode: 'Organization',
         ChildLinks: 'None',
         PageSize: PORTAL_SR_PAGE_SIZE,

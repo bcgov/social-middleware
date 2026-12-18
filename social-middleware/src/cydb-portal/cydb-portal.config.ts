@@ -11,6 +11,9 @@ export interface CydbPortalConfig {
   agreementStatusField: string;
   agreementStatusValue: string;
   agreementSignatoryField: string;
+  agreementCompleteStatusValue: string;
+  attachmentStatusField: string;
+  attachmentStatusValue: string;
   requirePortalAccess: boolean;
   portalAccessField: string;
   portalAccessValue: string;
@@ -45,6 +48,12 @@ export function loadCydbPortalConfig(
     agreementStatusField: get('CYDB_PORTAL_AGREEMENT_STATUS_FIELD', ''),
     agreementStatusValue: get('CYDB_PORTAL_AGREEMENT_STATUS_VALUE', ''),
     agreementSignatoryField: get('CYDB_PORTAL_AGREEMENT_SIGNATORY_FIELD', ''),
+    agreementCompleteStatusValue: get(
+      'CYDB_PORTAL_AGREEMENT_COMPLETE_STATUS_VALUE',
+      '',
+    ),
+    attachmentStatusField: get('CYDB_PORTAL_ATTACHMENT_STATUS_FIELD', ''),
+    attachmentStatusValue: get('CYDB_PORTAL_ATTACHMENT_STATUS_VALUE', ''),
     // Only an explicit "false" disables the check, so a typo fails closed
     requirePortalAccess:
       get('CYDB_PORTAL_REQUIRE_PORTAL_ACCESS', 'true').toLowerCase() !==

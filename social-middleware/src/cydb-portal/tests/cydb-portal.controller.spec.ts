@@ -10,6 +10,7 @@ describe('CydbPortalController', () => {
     getCases: jest.fn(),
     getContacts: jest.fn(),
     getAgreements: jest.fn(),
+    getAgreementAttachments: jest.fn(),
     getAgreementAttachmentFile: jest.fn(),
   };
   const logger = { setContext: jest.fn(), error: jest.fn() };
@@ -94,6 +95,28 @@ describe('CydbPortalController', () => {
     );
     const error = await controller
       .getAgreements(req, 'kid-1')
+      .catch((e: unknown) => e);
+    expect((error as HttpException).getStatus()).toBe(422);
+  });
+
+  it('returns attachments for the session BCSC ID and the contact from the path', async () => {
+    const grouped = [
+      { agreementId: 'a-1', ICMCYDBAgreementsAttachments: [{ Id: 'att-1' }] },
+    ];
+    portalService.getAgreementAttachments.mockResolvedValue(grouped);
+    expect(await controller.getAgreementAttachments(req, 'kid-1')).toEqual({
+      agreements: grouped,
+    });
+    expect(portalService.getAgreementAttachments).toHaveBeenCalledWith(
+      'did-1',
+      'kid-1',
+    );
+
+    portalService.getAgreementAttachments.mockRejectedValue(
+      new SiebelApiError('boom', 422),
+    );
+    const error = await controller
+      .getAgreementAttachments(req, 'kid-1')
       .catch((e: unknown) => e);
     expect((error as HttpException).getStatus()).toBe(422);
   });

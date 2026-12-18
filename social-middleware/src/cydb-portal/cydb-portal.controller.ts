@@ -121,7 +121,7 @@ export class CydbPortalController {
   @Get('contacts/:contactId/agreements')
   @ApiOperation({
     summary:
-      'In-progress agreements, with attachment metadata, that the signed-in user signs for a contact on one of their eligible cases or service requests',
+      'In-progress agreements that the signed-in user signs for a contact on one of their eligible cases or service requests',
   })
   async getAgreements(
     @Req() req: CydbAuthenticatedRequest,
@@ -146,10 +146,37 @@ export class CydbPortalController {
     }
   }
 
+  @Get('contacts/:contactId/agreement-attachments')
+  @ApiOperation({
+    summary:
+      'Attachments for a contact, grouped per agreement, only where both the agreement (signed by the signed-in user) and the attachment are complete',
+  })
+  async getAgreementAttachments(
+    @Req() req: CydbAuthenticatedRequest,
+    @Param('contactId') contactId: string,
+  ) {
+    try {
+      const agreements = await this.portalService.getAgreementAttachments(
+        req.cydbUser!.sub,
+        contactId,
+      );
+      return { agreements };
+    } catch (error) {
+      if (error instanceof SiebelApiError) {
+        this.logger.error(
+          { err: error },
+          'Portal agreement attachment lookup failed upstream',
+        );
+        throw toUpstreamException(error);
+      }
+      throw error;
+    }
+  }
+
   @Get('contacts/:contactId/agreements/:agreementId/attachments/:attachmentId')
   @ApiOperation({
     summary:
-      'Download an attachment of an agreement returned by the agreements endpoint',
+      'Download an attachment listed by the agreement-attachments endpoint (agreement and attachment both complete)',
   })
   async downloadAgreementAttachment(
     @Req() req: CydbAuthenticatedRequest,

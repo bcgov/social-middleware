@@ -31,9 +31,10 @@ export interface PortalContact {
   serviceRequests: { id: string; srNum: string }[];
 }
 
-export type PortalAgreement = Record<string, unknown> & {
+export interface PortalAgreementAttachments {
+  agreementId: string;
   ICMCYDBAgreementsAttachments: Record<string, unknown>[];
-};
+}
 
 export interface PortalAttachmentFile {
   fileName: string;
@@ -69,7 +70,7 @@ export class CydbPortalService {
   ) {
     this.logger.setContext(CydbPortalService.name);
     this.config = loadCydbPortalConfig(configService);
-    for (const kind of ['sr', 'case', 'agreement'] as const) {
+    for (const kind of ['sr', 'case', 'agreement', 'attachment'] as const) {
       const missing = this.missingSettings(kind);
       if (missing.length > 0) {
         this.logger.error(
@@ -219,22 +220,53 @@ export class CydbPortalService {
   }
 
   /**
-   * In-progress agreements, with attachment metadata, that the user signs for
-   * the given contact. The contact must be on one of the user's eligible
-   * cases or SRs (403 otherwise). Returns every agreement field for now.
+   * In-progress agreements that the user signs for the given contact. The
+   * contact must be on one of the user's eligible cases or SRs (403
+   * otherwise). Returns every agreement field for now.
    */
   async getAgreements(
     bcscId: string,
     contactId: string,
-  ): Promise<PortalAgreement[]> {
+  ): Promise<Record<string, unknown>[]> {
     assertRowId('contactId', contactId);
-    const missing = this.missingSettings('agreement');
-    if (missing.length > 0) {
+    if (this.missingSettings('agreement').length > 0) {
       return [];
     }
 
     const userContactId = await this.verifyContactAccess(bcscId, contactId);
-    const agreements = await this.fetchAgreements(userContactId, contactId);
+    const agreements = await this.fetchAgreements(
+      userContactId,
+      contactId,
+      this.config.agreementStatusValue,
+    );
+
+    this.logger.info(
+      { returned: agreements.length },
+      'Portal agreement lookup complete',
+    );
+    return agreements.map(({ agreement }) => agreement);
+  }
+
+  /**
+   * Attachment metadata for the contact, grouped per agreement, only where
+   * both the agreement (that the user signs) and the attachment are complete.
+   * Agreements without a complete attachment are left out.
+   */
+  async getAgreementAttachments(
+    bcscId: string,
+    contactId: string,
+  ): Promise<PortalAgreementAttachments[]> {
+    assertRowId('contactId', contactId);
+    if (this.missingSettings('attachment').length > 0) {
+      return [];
+    }
+
+    const userContactId = await this.verifyContactAccess(bcscId, contactId);
+    const agreements = await this.fetchAgreements(
+      userContactId,
+      contactId,
+      this.config.agreementCompleteStatusValue,
+    );
     const attachments = await this.mapInBatches(
       agreements,
       ({ agreement, eligibilityId }) =>
@@ -242,23 +274,30 @@ export class CydbPortalService {
           contactId,
           eligibilityId,
           String(agreement.Id),
+          {
+            statusField: this.config.attachmentStatusField,
+            statusValue: this.config.attachmentStatusValue,
+          },
         ),
     );
 
+    const results = agreements
+      .map(({ agreement }, index) => ({
+        agreementId: String(agreement.Id),
+        ICMCYDBAgreementsAttachments: attachments[index],
+      }))
+      .filter((group) => group.ICMCYDBAgreementsAttachments.length > 0);
     this.logger.info(
-      { returned: agreements.length },
-      'Portal agreement lookup complete',
+      { agreements: agreements.length, returned: results.length },
+      'Portal agreement attachment lookup complete',
     );
-    return agreements.map(({ agreement }, index) => ({
-      ...agreement,
-      ICMCYDBAgreementsAttachments: attachments[index],
-    }));
+    return results;
   }
 
   /**
-   * The file of an attachment under one of the agreements getAgreements would
-   * return. Anything else, including an attachment of another agreement, is a
-   * 404.
+   * The file of an attachment that getAgreementAttachments would list: the
+   * agreement and the attachment must both be complete. Anything else,
+   * including an attachment of another agreement, is a 404.
    */
   async getAgreementAttachmentFile(
     bcscId: string,
@@ -269,12 +308,16 @@ export class CydbPortalService {
     assertRowId('contactId', contactId);
     assertRowId('agreementId', agreementId);
     assertRowId('attachmentId', attachmentId);
-    if (this.missingSettings('agreement').length > 0) {
+    if (this.missingSettings('attachment').length > 0) {
       throw new NotFoundException('Attachment not found');
     }
 
     const userContactId = await this.verifyContactAccess(bcscId, contactId);
-    const agreements = await this.fetchAgreements(userContactId, contactId);
+    const agreements = await this.fetchAgreements(
+      userContactId,
+      contactId,
+      this.config.agreementCompleteStatusValue,
+    );
     const found = agreements.find(
       ({ agreement }) => agreement.Id === agreementId,
     );
@@ -286,7 +329,11 @@ export class CydbPortalService {
       contactId,
       found.eligibilityId,
       agreementId,
-      attachmentId,
+      {
+        attachmentId,
+        statusField: this.config.attachmentStatusField,
+        statusValue: this.config.attachmentStatusValue,
+      },
     );
     if (!children.some((child) => child.Id === attachmentId)) {
       throw new NotFoundException('Attachment not found');
@@ -361,6 +408,7 @@ export class CydbPortalService {
   private async fetchAgreements(
     userContactId: string,
     contactId: string,
+    statusValue: string,
   ): Promise<{ agreement: Record<string, unknown>; eligibilityId: string }[]> {
     const eligibilityIds =
       await this.siebelApiService.getEligibilityIdsForPortal(contactId);
@@ -371,7 +419,7 @@ export class CydbPortalService {
           contactId,
           eligibilityId,
           statusField: this.config.agreementStatusField,
-          statusValue: this.config.agreementStatusValue,
+          statusValue,
           signatoryField: this.config.agreementSignatoryField,
           signatoryContactId: userContactId,
         }),
@@ -510,16 +558,38 @@ export class CydbPortalService {
   }
 
   // No Siebel names or values are defaulted in code. Anything unset denies access.
-  private missingSettings(kind: 'sr' | 'case' | 'agreement'): string[] {
+  private missingSettings(
+    kind: 'sr' | 'case' | 'agreement' | 'attachment',
+  ): string[] {
     const { config } = this;
-    if (kind === 'agreement') {
+    if (kind === 'agreement' || kind === 'attachment') {
       const own: [string, boolean][] = [
         ['CYDB_PORTAL_AGREEMENT_STATUS_FIELD', !config.agreementStatusField],
-        ['CYDB_PORTAL_AGREEMENT_STATUS_VALUE', !config.agreementStatusValue],
         [
           'CYDB_PORTAL_AGREEMENT_SIGNATORY_FIELD',
           !config.agreementSignatoryField,
         ],
+        ...(kind === 'agreement'
+          ? ([
+              [
+                'CYDB_PORTAL_AGREEMENT_STATUS_VALUE',
+                !config.agreementStatusValue,
+              ],
+            ] as [string, boolean][])
+          : ([
+              [
+                'CYDB_PORTAL_AGREEMENT_COMPLETE_STATUS_VALUE',
+                !config.agreementCompleteStatusValue,
+              ],
+              [
+                'CYDB_PORTAL_ATTACHMENT_STATUS_FIELD',
+                !config.attachmentStatusField,
+              ],
+              [
+                'CYDB_PORTAL_ATTACHMENT_STATUS_VALUE',
+                !config.attachmentStatusValue,
+              ],
+            ] as [string, boolean][])),
       ];
       const missing = own
         .filter(([, isMissing]) => isMissing)

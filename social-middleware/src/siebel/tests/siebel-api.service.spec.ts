@@ -1228,17 +1228,34 @@ describe('SiebelApiService portal SR lookups', () => {
     expect(httpService.get).not.toHaveBeenCalled();
   });
 
-  it('lists agreement attachments, optionally just one by Id', async () => {
+  it('lists agreement attachments, optionally by Id and status', async () => {
     httpService.get.mockReturnValue(page([{ Id: 'att-1' }], 1));
 
     await service.getAgreementAttachments('c-1', 'e-1', 'a/1');
-    await service.getAgreementAttachments('c-1', 'e-1', 'a/1', 'att-1');
+    await service.getAgreementAttachments('c-1', 'e-1', 'a/1', {
+      attachmentId: 'att-1',
+      statusField: 'Status',
+      statusValue: 'Complete',
+    });
+    await service.getAgreementAttachments('c-1', 'e-1', 'a/1', {
+      statusField: 'Status',
+      statusValue: 'Complete',
+    });
 
     expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
       'https://siebel.example.com/ICMContact/ICMContact/c-1/ICMCYSNProgramsEligibility/e-1/ICMCYDBContactEligibilityAgreements/a%2F1/ICMCYDBAgreementsAttachments',
     );
     expect(paramsOf(0).SearchSpec).toBeUndefined();
-    expect(paramsOf(1).SearchSpec).toBe("([Id]='att-1')");
+    expect(paramsOf(1).SearchSpec).toBe(
+      "([Id]='att-1' AND [Status]='Complete')",
+    );
+    expect(paramsOf(2).SearchSpec).toBe("([Status]='Complete')");
+    await expect(
+      service.getAgreementAttachments('c-1', 'e-1', 'a-1', {
+        statusField: 'S] OR [Id',
+        statusValue: 'Complete',
+      }),
+    ).rejects.toThrow('Unsafe field name');
   });
 
   it('fetches an attachment with its inline content, or null on 404', async () => {

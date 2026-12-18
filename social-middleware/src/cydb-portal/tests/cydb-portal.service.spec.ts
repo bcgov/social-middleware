@@ -57,6 +57,9 @@ describe('CydbPortalService', () => {
     env.CYDB_PORTAL_AGREEMENT_STATUS_VALUE = 'In-Progress';
     env.CYDB_PORTAL_AGREEMENT_SIGNATORY_FIELD =
       'Agreement Signatory Contact Id';
+    env.CYDB_PORTAL_AGREEMENT_COMPLETE_STATUS_VALUE = 'Complete';
+    env.CYDB_PORTAL_ATTACHMENT_STATUS_FIELD = 'Status';
+    env.CYDB_PORTAL_ATTACHMENT_STATUS_VALUE = 'Complete';
     siebel.getContactByBcscId.mockResolvedValue({ Id: CONTACT });
     siebel.getServiceRequestsForPortal.mockResolvedValue([{ Id: 'sr-1' }]);
     siebel.hasActiveServiceRequestContact.mockResolvedValue(true);
@@ -347,19 +350,10 @@ describe('CydbPortalService', () => {
       );
     });
 
-    it('returns the in-progress agreements the user signs, with attachment metadata nested', async () => {
+    it('returns the in-progress agreements the user signs, without attachments', async () => {
       const result = await build().getAgreements(DID, CHILD);
 
-      expect(result).toEqual([
-        {
-          Id: 'a-1',
-          ICMCYDBAgreementsAttachments: [{ Id: 'att-a-1' }],
-        },
-        {
-          Id: 'a-2',
-          ICMCYDBAgreementsAttachments: [{ Id: 'att-a-2' }],
-        },
-      ]);
+      expect(result).toEqual([{ Id: 'a-1' }, { Id: 'a-2' }]);
       expect(siebel.hasActiveCaseContactLink).toHaveBeenCalledWith(
         'case-1',
         CHILD,
@@ -373,11 +367,7 @@ describe('CydbPortalService', () => {
         signatoryField: 'Agreement Signatory Contact Id',
         signatoryContactId: CONTACT,
       });
-      expect(siebel.getAgreementAttachments).toHaveBeenCalledWith(
-        CHILD,
-        'e-1',
-        'a-1',
-      );
+      expect(siebel.getAgreementAttachments).not.toHaveBeenCalled();
       expect(siebel.hasActiveServiceRequestContactLink).not.toHaveBeenCalled();
     });
 
@@ -445,6 +435,90 @@ describe('CydbPortalService', () => {
       expect(siebel.getContactByBcscId).not.toHaveBeenCalled();
     });
 
+    describe('attachment list', () => {
+      it('lists complete attachments of complete agreements, grouped per agreement', async () => {
+        const result = await build().getAgreementAttachments(DID, CHILD);
+
+        expect(result).toEqual([
+          {
+            agreementId: 'a-1',
+            ICMCYDBAgreementsAttachments: [{ Id: 'att-a-1' }],
+          },
+          {
+            agreementId: 'a-2',
+            ICMCYDBAgreementsAttachments: [{ Id: 'att-a-2' }],
+          },
+        ]);
+        expect(siebel.getAgreementsForPortal).toHaveBeenCalledWith(
+          expect.objectContaining({
+            eligibilityId: 'e-1',
+            statusValue: 'Complete',
+            signatoryContactId: CONTACT,
+          }),
+        );
+        expect(siebel.getAgreementAttachments).toHaveBeenCalledWith(
+          CHILD,
+          'e-1',
+          'a-1',
+          { statusField: 'Status', statusValue: 'Complete' },
+        );
+      });
+
+      it('leaves out agreements that have no complete attachment', async () => {
+        siebel.getAgreementAttachments.mockImplementation(
+          (_c: string, _e: string, agreementId: string) =>
+            Promise.resolve(agreementId === 'a-1' ? [{ Id: 'att-a-1' }] : []),
+        );
+
+        expect(await build().getAgreementAttachments(DID, CHILD)).toEqual([
+          {
+            agreementId: 'a-1',
+            ICMCYDBAgreementsAttachments: [{ Id: 'att-a-1' }],
+          },
+        ]);
+      });
+
+      it('is forbidden for a contact the user has no access to', async () => {
+        siebel.hasActiveCaseContactLink.mockResolvedValue(false);
+
+        await expect(
+          build().getAgreementAttachments(DID, CHILD),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+        expect(siebel.getAgreementsForPortal).not.toHaveBeenCalled();
+      });
+
+      it('rejects a malformed contact id before calling ICM', async () => {
+        await expect(
+          build().getAgreementAttachments(DID, "x' OR '1'='1"),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        expect(siebel.getContactByBcscId).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        'CYDB_PORTAL_AGREEMENT_STATUS_FIELD',
+        'CYDB_PORTAL_AGREEMENT_SIGNATORY_FIELD',
+        'CYDB_PORTAL_AGREEMENT_COMPLETE_STATUS_VALUE',
+        'CYDB_PORTAL_ATTACHMENT_STATUS_FIELD',
+        'CYDB_PORTAL_ATTACHMENT_STATUS_VALUE',
+      ])(
+        'returns nothing without querying ICM when %s is unset',
+        async (key) => {
+          delete env[key];
+
+          expect(await build().getAgreementAttachments(DID, CHILD)).toEqual([]);
+          expect(siebel.getContactByBcscId).not.toHaveBeenCalled();
+        },
+      );
+
+      it('does not depend on the in-progress status value', async () => {
+        delete env.CYDB_PORTAL_AGREEMENT_STATUS_VALUE;
+
+        expect(await build().getAgreementAttachments(DID, CHILD)).toHaveLength(
+          2,
+        );
+      });
+    });
+
     describe('attachment file', () => {
       const download = (attachmentId = 'att-a-1') =>
         build().getAgreementAttachmentFile(DID, CHILD, 'a-1', attachmentId);
@@ -466,13 +540,27 @@ describe('CydbPortalService', () => {
         expect(file.fileName).toBe('Form_5B8SCFM');
         expect(file.fileExt).toBe('pdf');
         expect(file.content.toString()).toBe('hello');
+        expect(siebel.getAgreementsForPortal).toHaveBeenCalledWith(
+          expect.objectContaining({ statusValue: 'Complete' }),
+        );
         expect(siebel.getAgreementAttachments).toHaveBeenCalledWith(
           CHILD,
           'e-1',
           'a-1',
-          'att-a-1',
+          {
+            attachmentId: 'att-a-1',
+            statusField: 'Status',
+            statusValue: 'Complete',
+          },
         );
         expect(siebel.getAttachmentWithContent).toHaveBeenCalledWith('att-a-1');
+      });
+
+      it('is a 404 when the attachment settings are unset', async () => {
+        delete env.CYDB_PORTAL_ATTACHMENT_STATUS_VALUE;
+
+        await expect(download()).rejects.toBeInstanceOf(NotFoundException);
+        expect(siebel.getContactByBcscId).not.toHaveBeenCalled();
       });
 
       it('is a 404 for an agreement the user may not see', async () => {
