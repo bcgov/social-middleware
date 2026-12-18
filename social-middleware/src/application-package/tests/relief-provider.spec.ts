@@ -171,7 +171,7 @@ describe('POST /application-package/relief-provider', () => {
     ['an invalid gender', { genderType: 'Other' }],
     ['a bad email', { email: 'nope' }],
     ['a missing email', { email: undefined }],
-    ['a relationship choice', { relationshipToPrimary: 'Boarder' }],
+    ['a relationship choice', { relationshipToPrimary: 'Sibling' }],
     ['a move-in date', { moveInDate: '2026-01-01' }],
     ['an extra field', { extra: 1 }],
   ])('400s for %s, and creates nothing', async (_n, override) => {

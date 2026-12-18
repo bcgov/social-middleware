@@ -5,6 +5,7 @@ import { BullAdapter } from '@bull-board/api/bullAdapter';
 import { createBullBoard } from '@bull-board/api';
 import { ExpressAdapter } from '@bull-board/express';
 import { Router } from 'express';
+import { KINSHIP_REFERRAL_QUEUE } from 'src/application-package/queue/queue.constants';
 
 @Injectable()
 export class BullDashboardService {
@@ -17,6 +18,8 @@ export class BullDashboardService {
     private readonly icmStageQueue: Queue,
     @InjectQueue('notificationQueue')
     private readonly notificationQueue: Queue,
+    @InjectQueue(KINSHIP_REFERRAL_QUEUE)
+    private readonly kinshipReferralQueue: Queue,
   ) {
     // Set up the Express server adapter
     this.serverAdapter = new ExpressAdapter();
@@ -28,6 +31,7 @@ export class BullDashboardService {
         new BullAdapter(this.applicationPackageQueue),
         new BullAdapter(this.icmStageQueue),
         new BullAdapter(this.notificationQueue),
+        new BullAdapter(this.kinshipReferralQueue),
       ],
       serverAdapter: this.serverAdapter,
     });

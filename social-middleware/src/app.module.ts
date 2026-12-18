@@ -22,6 +22,7 @@ import { CydbAuthModule } from './cydb-auth/cydb-auth.module';
 import { CydbPortalModule } from './cydb-portal/cydb-portal.module';
 import { SiebelModule } from './siebel/siebel.module';
 import { ResourceCaseModule } from './resource-case/resource-case.module';
+import { AgencyAuthModule } from './agency-auth/agency-auth.module';
 
 @Module({})
 export class AppModule {
@@ -51,6 +52,7 @@ export class AppModule {
         }),
         HttpModule,
         AuthModule,
+        AgencyAuthModule,
         CydbAuthModule,
         CydbPortalModule,
         DataRetentionModule,
