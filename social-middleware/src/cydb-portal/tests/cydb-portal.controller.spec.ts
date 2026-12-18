@@ -1,4 +1,4 @@
-import { HttpException } from '@nestjs/common';
+import { HttpException, StreamableFile } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { SiebelApiError } from '../../siebel/siebel-api.service';
 import { CydbSessionGuard } from '../../cydb-auth/cydb-session.guard';
@@ -9,6 +9,8 @@ describe('CydbPortalController', () => {
     getServiceRequests: jest.fn(),
     getCases: jest.fn(),
     getContacts: jest.fn(),
+    getAgreements: jest.fn(),
+    getAgreementAttachmentFile: jest.fn(),
   };
   const logger = { setContext: jest.fn(), error: jest.fn() };
   const controller = new CydbPortalController(
@@ -78,6 +80,70 @@ describe('CydbPortalController', () => {
     );
     const error = await controller.getContacts(req).catch((e: unknown) => e);
     expect((error as HttpException).getStatus()).toBe(403);
+  });
+
+  it('returns agreements for the session BCSC ID and the contact from the path', async () => {
+    portalService.getAgreements.mockResolvedValue([{ Id: 'a-1' }]);
+    expect(await controller.getAgreements(req, 'kid-1')).toEqual({
+      agreements: [{ Id: 'a-1' }],
+    });
+    expect(portalService.getAgreements).toHaveBeenCalledWith('did-1', 'kid-1');
+
+    portalService.getAgreements.mockRejectedValue(
+      new SiebelApiError('boom', 422),
+    );
+    const error = await controller
+      .getAgreements(req, 'kid-1')
+      .catch((e: unknown) => e);
+    expect((error as HttpException).getStatus()).toBe(422);
+  });
+
+  it('streams an attachment with a safe file name and its content type', async () => {
+    portalService.getAgreementAttachmentFile.mockResolvedValue({
+      fileName: 'Form 5B8/SCFM"',
+      fileExt: 'pdf',
+      content: Buffer.from('hello'),
+    });
+
+    const result = await controller.downloadAgreementAttachment(
+      req,
+      'kid-1',
+      'a-1',
+      'att-1',
+    );
+
+    expect(result).toBeInstanceOf(StreamableFile);
+    expect(result.getHeaders()).toEqual({
+      type: 'application/pdf',
+      disposition: 'attachment; filename="Form_5B8_SCFM_.pdf"',
+      length: 5,
+    });
+    expect(portalService.getAgreementAttachmentFile).toHaveBeenCalledWith(
+      'did-1',
+      'kid-1',
+      'a-1',
+      'att-1',
+    );
+  });
+
+  it('falls back to a generic content type and does not double the extension', async () => {
+    portalService.getAgreementAttachmentFile.mockResolvedValue({
+      fileName: 'letter.xyz',
+      fileExt: 'xyz',
+      content: Buffer.from('a'),
+    });
+
+    const result = await controller.downloadAgreementAttachment(
+      req,
+      'kid-1',
+      'a-1',
+      'att-1',
+    );
+
+    expect(result.getHeaders()).toMatchObject({
+      type: 'application/octet-stream',
+      disposition: 'attachment; filename="letter.xyz"',
+    });
   });
 
   it('returns cases for the session BCSC ID and passes ICM errors through', async () => {

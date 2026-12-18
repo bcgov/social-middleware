@@ -88,6 +88,15 @@ export interface SiebelPortalSRQuery {
   activeStatuses: string[];
 }
 
+export interface SiebelPortalAgreementQuery {
+  contactId: string;
+  eligibilityId: string;
+  statusField: string;
+  statusValue: string;
+  signatoryField: string;
+  signatoryContactId: string;
+}
+
 export interface SiebelPortalCaseQuery {
   contactId: string;
   caseType: string;
@@ -109,6 +118,16 @@ export function quoteSearchSpecValue(value: string): string {
     throw new Error('Unsafe value for Siebel SearchSpec');
   }
   return `'${value}'`;
+}
+
+const SAFE_FIELD_NAME = /^[A-Za-z0-9 _\-./]+$/;
+
+/** Wraps an ICM field name in brackets for a SearchSpec; throws on unsafe characters */
+export function quoteSearchSpecField(name: string): string {
+  if (!SAFE_FIELD_NAME.test(name)) {
+    throw new Error('Unsafe field name for Siebel SearchSpec');
+  }
+  return `[${name}]`;
 }
 
 /** SearchSpec clause for links with no end date or one after today */
@@ -467,14 +486,44 @@ export class SiebelApiService {
     );
   }
 
+  /** True when the contact is linked to the case, in any role, and the link is active */
+  async hasActiveCaseContactLink(
+    caseId: string,
+    contactId: string,
+    now: Date = new Date(),
+  ): Promise<boolean> {
+    return this.hasActiveContact(
+      `/Cases/Case/${encodeURIComponent(caseId)}/Contact`,
+      contactId,
+      undefined,
+      now,
+    );
+  }
+
+  /** Same check as hasActiveCaseContactLink, on a service request */
+  async hasActiveServiceRequestContactLink(
+    serviceRequestId: string,
+    contactId: string,
+    now: Date = new Date(),
+  ): Promise<boolean> {
+    return this.hasActiveContact(
+      `/ServiceRequest/ServiceRequest/${encodeURIComponent(serviceRequestId)}/Contact`,
+      contactId,
+      undefined,
+      now,
+    );
+  }
+
   private async hasActiveContact(
     endpoint: string,
     contactId: string,
-    role: string,
+    role: string | undefined,
     now: Date,
   ): Promise<boolean> {
+    const roleClause =
+      role === undefined ? '' : ` AND [Role]=${quoteSearchSpecValue(role)}`;
     const params = {
-      SearchSpec: `([Id]=${quoteSearchSpecValue(contactId)} AND [Role]=${quoteSearchSpecValue(role)} AND ${activeEndDateClause(now)})`,
+      SearchSpec: `([Id]=${quoteSearchSpecValue(contactId)}${roleClause} AND ${activeEndDateClause(now)})`,
       fields: 'Id',
       ViewMode: 'Organization',
       ChildLinks: 'None',
@@ -530,6 +579,87 @@ export class SiebelApiService {
       ChildLinks: 'None',
       PageSize: PORTAL_SR_PAGE_SIZE,
     });
+  }
+
+  /** Ids of every ICMCYSNProgramsEligibility record on the contact */
+  async getEligibilityIdsForPortal(contactId: string): Promise<string[]> {
+    const rows = await this.getAllPages<{ Id?: string }>(
+      `/ICMContact/ICMContact/${encodeURIComponent(contactId)}/ICMCYSNProgramsEligibility`,
+      {
+        fields: 'Id',
+        ViewMode: 'Organization',
+        ChildLinks: 'None',
+        PageSize: PORTAL_SR_PAGE_SIZE,
+      },
+    );
+    return rows.map((row) => row.Id).filter((id): id is string => !!id);
+  }
+
+  private agreementsEndpoint(contactId: string, eligibilityId: string): string {
+    return `/ICMContact/ICMContact/${encodeURIComponent(contactId)}/ICMCYSNProgramsEligibility/${encodeURIComponent(eligibilityId)}/ICMCYDBContactEligibilityAgreements`;
+  }
+
+  /**
+   * Agreements under one eligibility, restricted to the given status and
+   * signatory contact. Returns every agreement field.
+   */
+  async getAgreementsForPortal(
+    query: SiebelPortalAgreementQuery,
+  ): Promise<Record<string, unknown>[]> {
+    const searchSpec = [
+      `${quoteSearchSpecField(query.statusField)}=${quoteSearchSpecValue(query.statusValue)}`,
+      `${quoteSearchSpecField(query.signatoryField)}=${quoteSearchSpecValue(query.signatoryContactId)}`,
+    ].join(' AND ');
+
+    return this.getAllPages<Record<string, unknown>>(
+      this.agreementsEndpoint(query.contactId, query.eligibilityId),
+      {
+        SearchSpec: `(${searchSpec})`,
+        ViewMode: 'Organization',
+        ChildLinks: 'None',
+        PageSize: PORTAL_SR_PAGE_SIZE,
+      },
+    );
+  }
+
+  /**
+   * Attachment records under an agreement (metadata only, no file content),
+   * optionally just the one with the given Id.
+   */
+  async getAgreementAttachments(
+    contactId: string,
+    eligibilityId: string,
+    agreementId: string,
+    attachmentId?: string,
+  ): Promise<Record<string, unknown>[]> {
+    return this.getAllPages<Record<string, unknown>>(
+      `${this.agreementsEndpoint(contactId, eligibilityId)}/${encodeURIComponent(agreementId)}/ICMCYDBAgreementsAttachments`,
+      {
+        ...(attachmentId !== undefined && {
+          SearchSpec: `([Id]=${quoteSearchSpecValue(attachmentId)})`,
+        }),
+        ViewMode: 'Organization',
+        ChildLinks: 'None',
+        PageSize: PORTAL_SR_PAGE_SIZE,
+      },
+    );
+  }
+
+  /** The attachment record with its file as base64 in the "Attachment Id" field */
+  async getAttachmentWithContent(
+    attachmentId: string,
+  ): Promise<Record<string, unknown> | null> {
+    try {
+      return await this.get<Record<string, unknown>>(
+        `/Attachment/Attachment/${encodeURIComponent(attachmentId)}`,
+        { inlineattachment: true },
+      );
+    } catch (error) {
+      if (error instanceof SiebelApiError && error.status === 404) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   /** True when the contact has at least one eligibility in the given program */

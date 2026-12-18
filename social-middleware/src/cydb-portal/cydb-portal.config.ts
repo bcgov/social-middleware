@@ -8,6 +8,9 @@ export interface CydbPortalConfig {
   caseSubType?: string;
   caseActiveStatuses: string[];
   role: string;
+  agreementStatusField: string;
+  agreementStatusValue: string;
+  agreementSignatoryField: string;
   requirePortalAccess: boolean;
   portalAccessField: string;
   portalAccessValue: string;
@@ -39,6 +42,9 @@ export function loadCydbPortalConfig(
     caseSubType: get('CYDB_PORTAL_CASE_SUB_TYPE', '') || undefined,
     caseActiveStatuses: list(get('CYDB_PORTAL_CASE_ACTIVE_STATUSES', '')),
     role: get('CYDB_PORTAL_ROLE', ''),
+    agreementStatusField: get('CYDB_PORTAL_AGREEMENT_STATUS_FIELD', ''),
+    agreementStatusValue: get('CYDB_PORTAL_AGREEMENT_STATUS_VALUE', ''),
+    agreementSignatoryField: get('CYDB_PORTAL_AGREEMENT_SIGNATORY_FIELD', ''),
     // Only an explicit "false" disables the check, so a typo fails closed
     requirePortalAccess:
       get('CYDB_PORTAL_REQUIRE_PORTAL_ACCESS', 'true').toLowerCase() !==

@@ -1149,6 +1149,117 @@ describe('SiebelApiService portal SR lookups', () => {
     ).rejects.toThrow('Unsafe value');
   });
 
+  it('checks a contact link on a case or SR in any role, still honouring the end date', async () => {
+    httpService.get.mockReturnValue(of({ data: { items: [{ Id: 'c-1' }] } }));
+
+    expect(
+      await service.hasActiveCaseContactLink(
+        'case/1',
+        'c-1',
+        new Date(2026, 11, 31),
+      ),
+    ).toBe(true);
+    expect(
+      await service.hasActiveServiceRequestContactLink('sr/1', 'c-1'),
+    ).toBe(true);
+
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/Cases/Case/case%2F1/Contact',
+    );
+    expect(paramsOf(0).SearchSpec).toBe(
+      "([Id]='c-1' AND ([End Date] IS NULL OR [End Date]>='01/01/2027'))",
+    );
+    expect((httpService.get.mock.calls[1] as [string])[0]).toBe(
+      'https://siebel.example.com/ServiceRequest/ServiceRequest/sr%2F1/Contact',
+    );
+  });
+
+  it('lists eligibility ids on the contact', async () => {
+    httpService.get.mockReturnValue(page([{ Id: 'e-1' }, { Id: 'e-2' }], 2));
+
+    expect(await service.getEligibilityIdsForPortal('c/1')).toEqual([
+      'e-1',
+      'e-2',
+    ]);
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/ICMContact/ICMContact/c%2F1/ICMCYSNProgramsEligibility',
+    );
+    expect(paramsOf(0).fields).toBe('Id');
+  });
+
+  it('queries agreements under an eligibility by status and signatory, returning all fields', async () => {
+    httpService.get.mockReturnValue(page([{ Id: 'a-1' }], 1));
+
+    const result = await service.getAgreementsForPortal({
+      contactId: 'c/1',
+      eligibilityId: 'e/1',
+      statusField: 'Agreement Status',
+      statusValue: 'In-Progress',
+      signatoryField: 'Agreement Signatory Contact Id',
+      signatoryContactId: 'u-1',
+    });
+
+    expect(result).toEqual([{ Id: 'a-1' }]);
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/ICMContact/ICMContact/c%2F1/ICMCYSNProgramsEligibility/e%2F1/ICMCYDBContactEligibilityAgreements',
+    );
+    expect(paramsOf(0).SearchSpec).toBe(
+      "([Agreement Status]='In-Progress' AND [Agreement Signatory Contact Id]='u-1')",
+    );
+    expect(paramsOf(0).fields).toBeUndefined();
+  });
+
+  it('refuses agreement field names or values that could break out of the SearchSpec', async () => {
+    const query = {
+      contactId: 'c-1',
+      eligibilityId: 'e-1',
+      statusField: 'Agreement Status',
+      statusValue: 'In-Progress',
+      signatoryField: 'Agreement Signatory Contact Id',
+      signatoryContactId: 'u-1',
+    };
+
+    await expect(
+      service.getAgreementsForPortal({ ...query, statusField: 'X] OR [Id' }),
+    ).rejects.toThrow('Unsafe field name');
+    await expect(
+      service.getAgreementsForPortal({ ...query, signatoryContactId: "x'" }),
+    ).rejects.toThrow('Unsafe value');
+    expect(httpService.get).not.toHaveBeenCalled();
+  });
+
+  it('lists agreement attachments, optionally just one by Id', async () => {
+    httpService.get.mockReturnValue(page([{ Id: 'att-1' }], 1));
+
+    await service.getAgreementAttachments('c-1', 'e-1', 'a/1');
+    await service.getAgreementAttachments('c-1', 'e-1', 'a/1', 'att-1');
+
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/ICMContact/ICMContact/c-1/ICMCYSNProgramsEligibility/e-1/ICMCYDBContactEligibilityAgreements/a%2F1/ICMCYDBAgreementsAttachments',
+    );
+    expect(paramsOf(0).SearchSpec).toBeUndefined();
+    expect(paramsOf(1).SearchSpec).toBe("([Id]='att-1')");
+  });
+
+  it('fetches an attachment with its inline content, or null on 404', async () => {
+    httpService.get.mockReturnValueOnce(
+      of({ data: { Id: 'att/1', 'Attachment Id': 'QUJD' } }),
+    );
+    expect(await service.getAttachmentWithContent('att/1')).toEqual({
+      Id: 'att/1',
+      'Attachment Id': 'QUJD',
+    });
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/Attachment/Attachment/att%2F1',
+    );
+    expect(paramsOf(0).inlineattachment).toBe(true);
+
+    const error = new AxiosError('nf');
+    error.response = { status: 404, data: {} } as never;
+    httpService.get.mockReturnValueOnce(throwError(() => error));
+    expect(await service.getAttachmentWithContent('att-2')).toBeNull();
+  });
+
   it('refuses values that could break out of the SearchSpec', async () => {
     await expect(
       service.getServiceRequestsForPortal({ ...query, srType: "x' OR '1'='1" }),

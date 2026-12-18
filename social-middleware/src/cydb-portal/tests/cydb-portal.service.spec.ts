@@ -1,3 +1,9 @@
+import {
+  BadGatewayException,
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { DuplicateBcscContactError } from '../../siebel/siebel-api.service';
 import { CydbPortalService } from '../cydb-portal.service';
 
@@ -16,6 +22,12 @@ describe('CydbPortalService', () => {
     getActiveCaseContactsForPortal: jest.fn(),
     getActiveServiceRequestContactsForPortal: jest.fn(),
     hasProgramEligibility: jest.fn(),
+    hasActiveCaseContactLink: jest.fn(),
+    hasActiveServiceRequestContactLink: jest.fn(),
+    getEligibilityIdsForPortal: jest.fn(),
+    getAgreementsForPortal: jest.fn(),
+    getAgreementAttachments: jest.fn(),
+    getAttachmentWithContent: jest.fn(),
   };
   const logger = {
     setContext: jest.fn(),
@@ -41,6 +53,10 @@ describe('CydbPortalService', () => {
     env.CYDB_PORTAL_CASE_ACTIVE_STATUSES = 'Open';
     env.CYDB_PORTAL_ROLE = 'Agreement Signatory';
     env.CYDB_PORTAL_ACCESS_VALUE = 'Granted';
+    env.CYDB_PORTAL_AGREEMENT_STATUS_FIELD = 'Agreement Status';
+    env.CYDB_PORTAL_AGREEMENT_STATUS_VALUE = 'In-Progress';
+    env.CYDB_PORTAL_AGREEMENT_SIGNATORY_FIELD =
+      'Agreement Signatory Contact Id';
     siebel.getContactByBcscId.mockResolvedValue({ Id: CONTACT });
     siebel.getServiceRequestsForPortal.mockResolvedValue([{ Id: 'sr-1' }]);
     siebel.hasActiveServiceRequestContact.mockResolvedValue(true);
@@ -306,6 +322,198 @@ describe('CydbPortalService', () => {
         expect(await build().getContacts(DID)).toEqual([]);
         expect(siebel.getContactByBcscId).not.toHaveBeenCalled();
         expect(logger.error).toHaveBeenCalled();
+      });
+    });
+  });
+
+  describe('agreements', () => {
+    const CHILD = 'kid-1';
+
+    beforeEach(() => {
+      siebel.getCasesForPortal.mockResolvedValue([{ Id: 'case-1' }]);
+      siebel.getServiceRequestsForPortal.mockResolvedValue([{ Id: 'sr-1' }]);
+      siebel.hasActiveCaseContactLink.mockResolvedValue(true);
+      siebel.hasActiveServiceRequestContactLink.mockResolvedValue(false);
+      siebel.getEligibilityIdsForPortal.mockResolvedValue(['e-1', 'e-2']);
+      siebel.getAgreementsForPortal.mockImplementation(
+        ({ eligibilityId }: { eligibilityId: string }) =>
+          Promise.resolve(
+            eligibilityId === 'e-1' ? [{ Id: 'a-1' }, { Id: 'a-2' }] : [],
+          ),
+      );
+      siebel.getAgreementAttachments.mockImplementation(
+        (_c: string, _e: string, agreementId: string) =>
+          Promise.resolve([{ Id: `att-${agreementId}` }]),
+      );
+    });
+
+    it('returns the in-progress agreements the user signs, with attachment metadata nested', async () => {
+      const result = await build().getAgreements(DID, CHILD);
+
+      expect(result).toEqual([
+        {
+          Id: 'a-1',
+          ICMCYDBAgreementsAttachments: [{ Id: 'att-a-1' }],
+        },
+        {
+          Id: 'a-2',
+          ICMCYDBAgreementsAttachments: [{ Id: 'att-a-2' }],
+        },
+      ]);
+      expect(siebel.hasActiveCaseContactLink).toHaveBeenCalledWith(
+        'case-1',
+        CHILD,
+      );
+      expect(siebel.getEligibilityIdsForPortal).toHaveBeenCalledWith(CHILD);
+      expect(siebel.getAgreementsForPortal).toHaveBeenCalledWith({
+        contactId: CHILD,
+        eligibilityId: 'e-1',
+        statusField: 'Agreement Status',
+        statusValue: 'In-Progress',
+        signatoryField: 'Agreement Signatory Contact Id',
+        signatoryContactId: CONTACT,
+      });
+      expect(siebel.getAgreementAttachments).toHaveBeenCalledWith(
+        CHILD,
+        'e-1',
+        'a-1',
+      );
+      expect(siebel.hasActiveServiceRequestContactLink).not.toHaveBeenCalled();
+    });
+
+    it('falls back to service requests when the contact is not on a case', async () => {
+      siebel.hasActiveCaseContactLink.mockResolvedValue(false);
+      siebel.hasActiveServiceRequestContactLink.mockResolvedValue(true);
+
+      expect(await build().getAgreements(DID, CHILD)).toHaveLength(2);
+      expect(siebel.hasActiveServiceRequestContactLink).toHaveBeenCalledWith(
+        'sr-1',
+        CHILD,
+      );
+    });
+
+    it('works from service requests alone when the case settings are unset', async () => {
+      delete env.CYDB_PORTAL_CASE_TYPE;
+      siebel.hasActiveServiceRequestContactLink.mockResolvedValue(true);
+
+      expect(await build().getAgreements(DID, CHILD)).toHaveLength(2);
+      expect(siebel.getCasesForPortal).not.toHaveBeenCalled();
+    });
+
+    it('is forbidden, without reading agreements, for a contact on none of the user records', async () => {
+      siebel.hasActiveCaseContactLink.mockResolvedValue(false);
+      siebel.hasActiveServiceRequestContactLink.mockResolvedValue(false);
+
+      await expect(build().getAgreements(DID, CHILD)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(siebel.getEligibilityIdsForPortal).not.toHaveBeenCalled();
+    });
+
+    it('is forbidden when the user has no ICM contact', async () => {
+      siebel.getContactByBcscId.mockResolvedValue(null);
+
+      await expect(build().getAgreements(DID, CHILD)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+    });
+
+    it('rejects a malformed contact id before calling ICM', async () => {
+      await expect(
+        build().getAgreements(DID, "x' OR '1'='1"),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(siebel.getContactByBcscId).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      'CYDB_PORTAL_AGREEMENT_STATUS_FIELD',
+      'CYDB_PORTAL_AGREEMENT_STATUS_VALUE',
+      'CYDB_PORTAL_AGREEMENT_SIGNATORY_FIELD',
+    ])('returns nothing without querying ICM when %s is unset', async (key) => {
+      delete env[key];
+
+      expect(await build().getAgreements(DID, CHILD)).toEqual([]);
+      expect(siebel.getContactByBcscId).not.toHaveBeenCalled();
+      expect(logger.error).toHaveBeenCalled();
+    });
+
+    it('returns nothing when neither cases nor service requests can verify access', async () => {
+      delete env.CYDB_PORTAL_CASE_TYPE;
+      delete env.CYDB_PORTAL_SR_TYPE;
+
+      expect(await build().getAgreements(DID, CHILD)).toEqual([]);
+      expect(siebel.getContactByBcscId).not.toHaveBeenCalled();
+    });
+
+    describe('attachment file', () => {
+      const download = (attachmentId = 'att-a-1') =>
+        build().getAgreementAttachmentFile(DID, CHILD, 'a-1', attachmentId);
+
+      beforeEach(() => {
+        siebel.getAgreementAttachments.mockResolvedValue([{ Id: 'att-a-1' }]);
+        siebel.getAttachmentWithContent.mockResolvedValue({
+          Id: 'att-a-1',
+          'Contact Agreement Id': 'a-1',
+          FileName: 'Form_5B8SCFM',
+          FileExt: 'PDF',
+          'Attachment Id': Buffer.from('hello').toString('base64'),
+        });
+      });
+
+      it('returns the decoded file after confirming the attachment is under the agreement', async () => {
+        const file = await download();
+
+        expect(file.fileName).toBe('Form_5B8SCFM');
+        expect(file.fileExt).toBe('pdf');
+        expect(file.content.toString()).toBe('hello');
+        expect(siebel.getAgreementAttachments).toHaveBeenCalledWith(
+          CHILD,
+          'e-1',
+          'a-1',
+          'att-a-1',
+        );
+        expect(siebel.getAttachmentWithContent).toHaveBeenCalledWith('att-a-1');
+      });
+
+      it('is a 404 for an agreement the user may not see', async () => {
+        await expect(
+          build().getAgreementAttachmentFile(DID, CHILD, 'other', 'att-a-1'),
+        ).rejects.toBeInstanceOf(NotFoundException);
+        expect(siebel.getAttachmentWithContent).not.toHaveBeenCalled();
+      });
+
+      it('is a 404 for an attachment that is not under the agreement', async () => {
+        siebel.getAgreementAttachments.mockResolvedValue([]);
+
+        await expect(download('att-other')).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+        expect(siebel.getAttachmentWithContent).not.toHaveBeenCalled();
+      });
+
+      it('is a 404 when the attachment record names a different agreement', async () => {
+        siebel.getAttachmentWithContent.mockResolvedValue({
+          'Contact Agreement Id': 'a-9',
+          'Attachment Id': 'QUJD',
+        });
+
+        await expect(download()).rejects.toBeInstanceOf(NotFoundException);
+      });
+
+      it('is a 502 when ICM returns a link instead of the content', async () => {
+        siebel.getAttachmentWithContent.mockResolvedValue({
+          'Contact Agreement Id': 'a-1',
+          'Attachment Id':
+            'https://icm.example.com/data/Attachment/Attachment/att-a-1',
+        });
+
+        await expect(download()).rejects.toBeInstanceOf(BadGatewayException);
+      });
+
+      it('is forbidden for a contact the user has no access to', async () => {
+        siebel.hasActiveCaseContactLink.mockResolvedValue(false);
+
+        await expect(download()).rejects.toBeInstanceOf(ForbiddenException);
       });
     });
   });

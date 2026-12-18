@@ -3,7 +3,9 @@ import {
   Get,
   HttpException,
   HttpStatus,
+  Param,
   Req,
+  StreamableFile,
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -20,6 +22,16 @@ import { CydbPortalService } from './cydb-portal.service';
  * controllers: only the portal session cookie is accepted, and the BCSC ID
  * always comes from that session, never from the request.
  */
+const CONTENT_TYPES: Record<string, string> = {
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  txt: 'text/plain',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+};
+
 /**
  * Passes ICM's own status code and message through, since they can be
  * esoteric. Falls back to 502 when ICM gave no usable HTTP status.
@@ -99,6 +111,75 @@ export class CydbPortalController {
         this.logger.error(
           { err: error },
           'Portal contact lookup failed upstream',
+        );
+        throw toUpstreamException(error);
+      }
+      throw error;
+    }
+  }
+
+  @Get('contacts/:contactId/agreements')
+  @ApiOperation({
+    summary:
+      'In-progress agreements, with attachment metadata, that the signed-in user signs for a contact on one of their eligible cases or service requests',
+  })
+  async getAgreements(
+    @Req() req: CydbAuthenticatedRequest,
+    @Param('contactId') contactId: string,
+  ) {
+    try {
+      // TODO: all agreement fields are returned for now; narrow before real users
+      const agreements = await this.portalService.getAgreements(
+        req.cydbUser!.sub,
+        contactId,
+      );
+      return { agreements };
+    } catch (error) {
+      if (error instanceof SiebelApiError) {
+        this.logger.error(
+          { err: error },
+          'Portal agreement lookup failed upstream',
+        );
+        throw toUpstreamException(error);
+      }
+      throw error;
+    }
+  }
+
+  @Get('contacts/:contactId/agreements/:agreementId/attachments/:attachmentId')
+  @ApiOperation({
+    summary:
+      'Download an attachment of an agreement returned by the agreements endpoint',
+  })
+  async downloadAgreementAttachment(
+    @Req() req: CydbAuthenticatedRequest,
+    @Param('contactId') contactId: string,
+    @Param('agreementId') agreementId: string,
+    @Param('attachmentId') attachmentId: string,
+  ): Promise<StreamableFile> {
+    try {
+      const file = await this.portalService.getAgreementAttachmentFile(
+        req.cydbUser!.sub,
+        contactId,
+        agreementId,
+        attachmentId,
+      );
+      const ext = file.fileExt.replace(/[^a-z0-9]/g, '');
+      const base = file.fileName.replace(/[^A-Za-z0-9._-]/g, '_');
+      const name =
+        ext && !base.toLowerCase().endsWith(`.${ext}`)
+          ? `${base}.${ext}`
+          : base;
+      return new StreamableFile(file.content, {
+        type: CONTENT_TYPES[ext] ?? 'application/octet-stream',
+        disposition: `attachment; filename="${name}"`,
+        length: file.content.length,
+      });
+    } catch (error) {
+      if (error instanceof SiebelApiError) {
+        this.logger.error(
+          { err: error },
+          'Portal attachment download failed upstream',
         );
         throw toUpstreamException(error);
       }
