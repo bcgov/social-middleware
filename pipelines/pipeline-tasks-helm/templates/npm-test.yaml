@@ -2,7 +2,7 @@ apiVersion: tekton.dev/v1
 kind: Task
 metadata:
   name: npm-test
-  namespace: {{.Release.Namespace}}
+  namespace: {{ .Release.Namespace }}
 spec:
   params:
     - name: PROJECT_DIR
@@ -11,7 +11,7 @@ spec:
       type: string
     - name: NODE_IMAGE
       description: Node image used to run the test suite.
-      default: docker.io/library/node:22
+      default: docker.io/library/node:24
       type: string
   workspaces:
     - name: source
