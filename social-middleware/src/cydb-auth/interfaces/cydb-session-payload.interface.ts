@@ -11,6 +11,8 @@ export interface CydbSessionPayload {
   // ICM contact row ID; undefined when no ICM contact matched the BCSC ID
   contactId?: string;
   jti: string;
+  sessionId?: string;
+  sessionExpiresAt?: number;
   iat?: number;
   exp?: number;
 }

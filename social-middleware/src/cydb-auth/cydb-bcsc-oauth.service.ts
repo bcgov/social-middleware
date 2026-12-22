@@ -7,6 +7,7 @@ import { PinoLogger } from 'nestjs-pino';
 export interface CydbPkceData {
   state: string;
   codeVerifier: string;
+  redirectUri?: string;
 }
 
 interface BcscTokenResponse {
@@ -64,7 +65,7 @@ export class CydbBcscOAuthService {
     });
 
     return {
-      url: `${this.authority}/authorize?${params.toString()}`,
+      url: `${this.authority}/protocol/openid-connect/auth?${params.toString()}`,
       pkce: { state, codeVerifier },
     };
   }
