@@ -939,3 +939,402 @@ describe('SiebelApiService - createHouseholdRemovalNotification()', () => {
     );
   });
 });
+
+describe('SiebelApiService portal SR lookups', () => {
+  let service: SiebelApiService;
+  let httpService: { get: jest.Mock };
+
+  const query = {
+    contactId: 'c/1',
+    srType: 'Child Youth Disability Benefit',
+    activeStatuses: ['Open'],
+  };
+  const rows = (count: number, start = 0) =>
+    Array.from({ length: count }, (_, i) => ({ Id: `sr-${start + i}` }));
+  const page = (items: unknown[], total?: number) =>
+    of({
+      data: { items },
+      headers: total === undefined ? {} : { 'total-record-count': `${total}` },
+    });
+
+  beforeEach(async () => {
+    httpService = { get: jest.fn() };
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        SiebelApiService,
+        { provide: HttpService, useValue: httpService },
+        { provide: ConfigService, useValue: mockConfigService },
+        { provide: SiebelAuthService, useValue: mockSiebelAuthService },
+        { provide: PinoLogger, useValue: mockLogger },
+      ],
+    }).compile();
+    service = module.get<SiebelApiService>(SiebelApiService);
+    jest.clearAllMocks();
+    mockSiebelAuthService.getAccessToken.mockResolvedValue('mock-token');
+  });
+
+  const paramsOf = (call: number) =>
+    (httpService.get.mock.calls[call] as [string, { params: any }])[1]
+      .params as Record<string, unknown>;
+
+  it('filters by type and status on the contact SR child, asks for all fields and the count', async () => {
+    httpService.get.mockReturnValue(page(rows(1), 1));
+
+    await service.getServiceRequestsForPortal({
+      ...query,
+      srSubType: 'Sub',
+      activeStatuses: ['Open', 'In Progress'],
+    });
+
+    const params = paramsOf(0);
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/ICMContact/ICMContact/c%2F1/ServiceRequest',
+    );
+    expect(params.SearchSpec).toBe(
+      "([SR Type]='Child Youth Disability Benefit' AND [SR Sub Type]='Sub' AND ([Status]='Open' OR [Status]='In Progress'))",
+    );
+    expect(params.fields).toBeUndefined();
+    expect(params.recordcountneeded).toBe(true);
+    expect(params.StartRowNum).toBe(0);
+  });
+
+  it('pages by offset until the total-record-count is reached', async () => {
+    httpService.get
+      .mockReturnValueOnce(page(rows(100), 250))
+      .mockReturnValueOnce(page(rows(100, 100)))
+      .mockReturnValueOnce(page(rows(50, 200)));
+
+    const result = await service.getServiceRequestsForPortal(query);
+
+    expect(result).toHaveLength(250);
+    expect(httpService.get).toHaveBeenCalledTimes(3);
+    expect(paramsOf(1).StartRowNum).toBe(100);
+    expect(paramsOf(2).StartRowNum).toBe(200);
+    expect(paramsOf(1).recordcountneeded).toBeUndefined();
+  });
+
+  it('does not request an extra page when the total is an exact multiple', async () => {
+    httpService.get
+      .mockReturnValueOnce(page(rows(100), 200))
+      .mockReturnValueOnce(page(rows(100, 100)));
+
+    expect(await service.getServiceRequestsForPortal(query)).toHaveLength(200);
+    expect(httpService.get).toHaveBeenCalledTimes(2);
+  });
+
+  it('falls back to a short page when the count header is missing', async () => {
+    httpService.get
+      .mockReturnValueOnce(page(rows(100)))
+      .mockReturnValueOnce(page(rows(3, 100)));
+
+    expect(await service.getServiceRequestsForPortal(query)).toHaveLength(103);
+    expect(httpService.get).toHaveBeenCalledTimes(2);
+    expect(mockLogger.warn).toHaveBeenCalled();
+  });
+
+  it('returns an empty list when ICM answers 404', async () => {
+    const error = new AxiosError('nf');
+    error.response = { status: 404, data: {} } as never;
+    httpService.get.mockReturnValue(throwError(() => error));
+
+    expect(await service.getServiceRequestsForPortal(query)).toEqual([]);
+  });
+
+  it('stops on an empty page even if the reported total is larger', async () => {
+    httpService.get
+      .mockReturnValueOnce(page(rows(100), 1_000))
+      .mockReturnValueOnce(page([]));
+
+    const result = await service.getServiceRequestsForPortal(query);
+
+    expect(httpService.get).toHaveBeenCalledTimes(2);
+    expect(result).toHaveLength(100);
+  });
+
+  it('queries the contact Case child by type, sub type and status', async () => {
+    httpService.get.mockReturnValue(page(rows(1), 1));
+
+    await service.getCasesForPortal({
+      contactId: 'c/1',
+      caseType: 'Some Type',
+      caseSubType: 'Sub',
+      activeStatuses: ['Open'],
+    });
+
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/ICMContact/ICMContact/c%2F1/Case',
+    );
+    expect(paramsOf(0).SearchSpec).toBe(
+      "([Type]='Some Type' AND [Case Sub Type]='Sub' AND ([Status]='Open'))",
+    );
+    expect(paramsOf(0).fields).toBeUndefined();
+  });
+
+  it('checks the case Contact child by contact, role and end date', async () => {
+    httpService.get.mockReturnValue(of({ data: { items: [{ Id: 'c-1' }] } }));
+
+    const result = await service.hasActiveCaseContact(
+      'case/1',
+      'c-1',
+      'Role',
+      new Date(2026, 11, 31),
+    );
+
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/Cases/Case/case%2F1/Contact',
+    );
+    expect(paramsOf(0).SearchSpec).toBe(
+      "([Id]='c-1' AND [Role]='Role' AND ([End Date] IS NULL OR [End Date]>='01/01/2027'))",
+    );
+    expect(result).toBe(true);
+  });
+
+  it('lists active case contacts with only the fields the portal needs, paging all rows', async () => {
+    httpService.get.mockReturnValue(page([{ Id: 'c-1' }, { Id: 'c-2' }], 2));
+
+    const result = await service.getActiveCaseContactsForPortal(
+      'case/1',
+      new Date(2026, 11, 31),
+    );
+
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/Cases/Case/case%2F1/Contact',
+    );
+    expect(paramsOf(0).SearchSpec).toBe(
+      "([End Date] IS NULL OR [End Date]>='01/01/2027')",
+    );
+    expect(paramsOf(0).fields).toBe(
+      'Id,First Name,Last Name,Date of Birth,Age,Relationship,Role,End Date',
+    );
+    expect(result).toHaveLength(2);
+  });
+
+  it('lists active SR contacts from the SR Contact child, empty on 404', async () => {
+    httpService.get.mockReturnValueOnce(page([{ Id: 'c-1' }], 1));
+    expect(
+      await service.getActiveServiceRequestContactsForPortal('sr/1'),
+    ).toHaveLength(1);
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/ServiceRequest/ServiceRequest/sr%2F1/Contact',
+    );
+
+    const error = new AxiosError('nf');
+    error.response = { status: 404, data: {} } as never;
+    httpService.get.mockReturnValueOnce(throwError(() => error));
+    expect(
+      await service.getActiveServiceRequestContactsForPortal('sr-2'),
+    ).toEqual([]);
+  });
+
+  it('checks program eligibility on the contact ICMCYSNProgramsEligibility child', async () => {
+    httpService.get.mockReturnValueOnce(
+      of({ data: { items: [{ Id: 'e-1' }] } }),
+    );
+    expect(await service.hasProgramEligibility('c/1', 'CYDB')).toBe(true);
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/ICMContact/ICMContact/c%2F1/ICMCYSNProgramsEligibility',
+    );
+    expect(paramsOf(0).SearchSpec).toBe("([Program Name]='CYDB')");
+
+    httpService.get.mockReturnValueOnce(of({ data: {} }));
+    expect(await service.hasProgramEligibility('c-1', 'CYDB')).toBe(false);
+
+    const error = new AxiosError('nf');
+    error.response = { status: 404, data: {} } as never;
+    httpService.get.mockReturnValueOnce(throwError(() => error));
+    expect(await service.hasProgramEligibility('c-1', 'CYDB')).toBe(false);
+
+    await expect(
+      service.hasProgramEligibility('c-1', "x' OR '1'='1"),
+    ).rejects.toThrow('Unsafe value');
+  });
+
+  it('checks a contact link on a case or SR in any role, still honouring the end date', async () => {
+    httpService.get.mockReturnValue(of({ data: { items: [{ Id: 'c-1' }] } }));
+
+    expect(
+      await service.hasActiveCaseContactLink(
+        'case/1',
+        'c-1',
+        new Date(2026, 11, 31),
+      ),
+    ).toBe(true);
+    expect(
+      await service.hasActiveServiceRequestContactLink('sr/1', 'c-1'),
+    ).toBe(true);
+
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/Cases/Case/case%2F1/Contact',
+    );
+    expect(paramsOf(0).SearchSpec).toBe(
+      "([Id]='c-1' AND ([End Date] IS NULL OR [End Date]>='01/01/2027'))",
+    );
+    expect((httpService.get.mock.calls[1] as [string])[0]).toBe(
+      'https://siebel.example.com/ServiceRequest/ServiceRequest/sr%2F1/Contact',
+    );
+  });
+
+  it('lists eligibility ids on the contact', async () => {
+    httpService.get.mockReturnValue(page([{ Id: 'e-1' }, { Id: 'e-2' }], 2));
+
+    expect(await service.getEligibilityIdsForPortal('c/1')).toEqual([
+      'e-1',
+      'e-2',
+    ]);
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/ICMContact/ICMContact/c%2F1/ICMCYSNProgramsEligibility',
+    );
+    expect(paramsOf(0).fields).toBe('Id');
+  });
+
+  it('queries agreements under an eligibility by status and signatory, returning all fields', async () => {
+    httpService.get.mockReturnValue(page([{ Id: 'a-1' }], 1));
+
+    const result = await service.getAgreementsForPortal({
+      contactId: 'c/1',
+      eligibilityId: 'e/1',
+      statusField: 'Agreement Status',
+      statusValue: 'In-Progress',
+      signatoryField: 'Agreement Signatory Contact Id',
+      signatoryContactId: 'u-1',
+    });
+
+    expect(result).toEqual([{ Id: 'a-1' }]);
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/ICMContact/ICMContact/c%2F1/ICMCYSNProgramsEligibility/e%2F1/ICMCYDBContactEligibilityAgreements',
+    );
+    expect(paramsOf(0).SearchSpec).toBe(
+      "([Agreement Status]='In-Progress' AND [Agreement Signatory Contact Id]='u-1')",
+    );
+    expect(paramsOf(0).fields).toBeUndefined();
+  });
+
+  it('refuses agreement field names or values that could break out of the SearchSpec', async () => {
+    const query = {
+      contactId: 'c-1',
+      eligibilityId: 'e-1',
+      statusField: 'Agreement Status',
+      statusValue: 'In-Progress',
+      signatoryField: 'Agreement Signatory Contact Id',
+      signatoryContactId: 'u-1',
+    };
+
+    await expect(
+      service.getAgreementsForPortal({ ...query, statusField: 'X] OR [Id' }),
+    ).rejects.toThrow('Unsafe field name');
+    await expect(
+      service.getAgreementsForPortal({ ...query, signatoryContactId: "x'" }),
+    ).rejects.toThrow('Unsafe value');
+    expect(httpService.get).not.toHaveBeenCalled();
+  });
+
+  it('lists agreement attachments, optionally by Id and status', async () => {
+    httpService.get.mockReturnValue(page([{ Id: 'att-1' }], 1));
+
+    await service.getAgreementAttachments('c-1', 'e-1', 'a/1');
+    await service.getAgreementAttachments('c-1', 'e-1', 'a/1', {
+      attachmentId: 'att-1',
+      statusField: 'Status',
+      statusValue: 'Complete',
+    });
+    await service.getAgreementAttachments('c-1', 'e-1', 'a/1', {
+      statusField: 'Status',
+      statusValue: 'Complete',
+    });
+
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/ICMContact/ICMContact/c-1/ICMCYSNProgramsEligibility/e-1/ICMCYDBContactEligibilityAgreements/a%2F1/ICMCYDBAgreementsAttachments',
+    );
+    expect(paramsOf(0).SearchSpec).toBeUndefined();
+    expect(paramsOf(1).SearchSpec).toBe(
+      "([Id]='att-1' AND [Status]='Complete')",
+    );
+    expect(paramsOf(2).SearchSpec).toBe("([Status]='Complete')");
+    await expect(
+      service.getAgreementAttachments('c-1', 'e-1', 'a-1', {
+        statusField: 'S] OR [Id',
+        statusValue: 'Complete',
+      }),
+    ).rejects.toThrow('Unsafe field name');
+  });
+
+  it('fetches an attachment with its inline content, or null on 404', async () => {
+    httpService.get.mockReturnValueOnce(
+      of({ data: { Id: 'att/1', 'Attachment Id': 'QUJD' } }),
+    );
+    expect(await service.getAttachmentWithContent('att/1')).toEqual({
+      Id: 'att/1',
+      'Attachment Id': 'QUJD',
+    });
+    expect((httpService.get.mock.calls[0] as [string])[0]).toBe(
+      'https://siebel.example.com/Attachment/Attachment/att%2F1',
+    );
+    expect(paramsOf(0).inlineattachment).toBe(true);
+
+    const error = new AxiosError('nf');
+    error.response = { status: 404, data: {} } as never;
+    httpService.get.mockReturnValueOnce(throwError(() => error));
+    expect(await service.getAttachmentWithContent('att-2')).toBeNull();
+  });
+
+  it('refuses values that could break out of the SearchSpec', async () => {
+    await expect(
+      service.getServiceRequestsForPortal({ ...query, srType: "x' OR '1'='1" }),
+    ).rejects.toThrow('Unsafe value');
+    expect(httpService.get).not.toHaveBeenCalled();
+  });
+
+  it('checks the SR contact child by contact, role and end date in the SearchSpec', async () => {
+    httpService.get.mockReturnValue(of({ data: { items: [{ Id: 'c-1' }] } }));
+
+    const result = await service.hasActiveServiceRequestContact(
+      'sr/1',
+      'c-1',
+      'Agreement Signatory',
+      new Date(2026, 11, 31, 15, 0, 0),
+    );
+
+    const [url, options] = httpService.get.mock.calls[0] as [
+      string,
+      { params: Record<string, string> },
+    ];
+    expect(url).toBe(
+      'https://siebel.example.com/ServiceRequest/ServiceRequest/sr%2F1/Contact',
+    );
+    expect(options.params.SearchSpec).toBe(
+      "([Id]='c-1' AND [Role]='Agreement Signatory' AND ([End Date] IS NULL OR [End Date]>='01/01/2027'))",
+    );
+    expect(result).toBe(true);
+  });
+
+  it('reports no active contact when ICM returns no rows or a 404', async () => {
+    httpService.get.mockReturnValueOnce(of({ data: {} }));
+    expect(
+      await service.hasActiveServiceRequestContact('sr-1', 'c-1', 'Role'),
+    ).toBe(false);
+
+    const error = new AxiosError('nf');
+    error.response = { status: 404, data: {} } as never;
+    httpService.get.mockReturnValueOnce(throwError(() => error));
+    expect(
+      await service.hasActiveServiceRequestContact('sr-1', 'c-1', 'Role'),
+    ).toBe(false);
+  });
+
+  it('adds an extra clause to the contact SearchSpec only when given', async () => {
+    httpService.get.mockReturnValue(of({ data: {} }));
+
+    await service.getContactByBcscId('did-1');
+    await service.getContactByBcscId('did-1', "[Portal Access]='Granted'");
+
+    const specs = httpService.get.mock.calls.map(
+      (c) =>
+        (c as [string, { params: Record<string, string> }])[1].params
+          .SearchSpec,
+    );
+    expect(specs).toEqual([
+      "([ICM BCSC DID] = 'did-1' )",
+      "([ICM BCSC DID] = 'did-1' AND [Portal Access]='Granted' )",
+    ]);
+  });
+});

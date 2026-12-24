@@ -51,6 +51,9 @@ export class CydbAuthController {
     const url = this.cydbAuthService.frontendUrl;
     if (!url) {
       // Portal login is disabled until CYDB_FRONTEND_URL is configured
+      this.logger.warn(
+        'CYDB portal auth disabled: CYDB_FRONTEND_URL is missing or not a valid http(s) URL. Returning 404.',
+      );
       throw new NotFoundException();
     }
     return url;
@@ -91,6 +94,13 @@ export class CydbAuthController {
         'not_authenticated',
         redirectUri,
       );
+      return;
+    }
+
+    const missing = this.bcscOAuthService.missingConfig();
+    if (missing.length) {
+      this.logger.error({ missing }, 'Portal BCSC login is not configured');
+      this.redirectWithError(res, frontendUrl, 'oauth_not_configured');
       return;
     }
 

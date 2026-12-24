@@ -46,6 +46,16 @@ export class CydbBcscOAuthService {
     return this.configService.get<string>('BCSC_AUTHORITY')!;
   }
 
+  /** Names of required direct-mode settings that are unset */
+  missingConfig(): string[] {
+    return [
+      'PORTAL_BCSC_CLIENT_ID',
+      'PORTAL_BCSC_CLIENT_SECRET',
+      'BCSC_AUTHORITY',
+      'MIDDLEWARE_URL',
+    ].filter((key) => !this.configService.get<string>(key)?.trim());
+  }
+
   buildAuthorization(): { url: string; pkce: CydbPkceData } {
     const codeVerifier = crypto.randomBytes(32).toString('base64url');
     const codeChallenge = crypto
